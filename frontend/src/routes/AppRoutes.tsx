@@ -1,0 +1,46 @@
+import React from 'react';
+import { Routes, Route, Navigate } from 'react-router-dom';
+import { AppShell } from '../components/layout/AppShell';
+import { ProtectedRoute } from './ProtectedRoute';
+import { LoginPage } from '../modules/auth/LoginPage';
+import { RegisterPage } from '../modules/auth/RegisterPage';
+import { ForgotPasswordPage } from '../modules/auth/ForgotPasswordPage';
+import { ResetPasswordPage } from '../modules/auth/ResetPasswordPage';
+import { DashboardPage } from '../modules/dashboard/DashboardPage';
+import { InboxPage } from '../modules/inbox/InboxPage';
+import { ContactsPage } from '../modules/contacts/ContactsPage';
+import { EngagementPage } from '../modules/engagement/EngagementPage';
+import { AutomationPage } from '../modules/automation/AutomationPage';
+import { AnalyticsPage } from '../modules/analytics/AnalyticsPage';
+import { AdsResponsesPage } from '../modules/ads-responses/AdsResponsesPage';
+import { SettingsPage } from '../modules/settings/SettingsPage';
+
+export const AppRoutes: React.FC = () => {
+  return (
+    <Routes>
+      {/* Public Auth Routes */}
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<RegisterPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
+
+      {/* Protected SaaS App Routes */}
+      <Route element={<ProtectedRoute />}>
+        <Route element={<AppShell />}>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/inbox" element={<InboxPage />} />
+          <Route path="/contacts" element={<ContactsPage />} />
+          <Route path="/engagement" element={<EngagementPage />} />
+          <Route path="/automation" element={<AutomationPage />} />
+          <Route path="/ads-responses" element={<AdsResponsesPage />} />
+          <Route path="/analytics" element={<AnalyticsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Route>
+      </Route>
+
+      {/* Fallback */}
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+};
+

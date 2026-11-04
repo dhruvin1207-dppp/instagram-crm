@@ -1,0 +1,159 @@
+import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { MessageSquare, RefreshCw } from 'lucide-react';
+import { ConversationList } from './ConversationList';
+import { MessageThread } from './MessageThread';
+import { ContactDetails } from './ContactDetails';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { Button } from '../../components/ui/Button';
+import { useAuthStore } from '../../stores/authStore';
+import { useAccountStore } from '../../stores/accountStore';
+import { api } from '../../lib/api';
+import { getSocket } from '../../lib/socket';
+import { Conversation } from '../../types';
+
+export const InboxPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
+
+  const { currentWorkspace } = useAuthStore();
+  const { selectedAccountId } = useAccountStore();
+
+  const initialConvId = searchParams.get('conversationId');
+  const initialSearch = searchParams.get('search') || '';
+
+  const [selectedConversation, setSelectedConversation] = useState<Conversation | null>(null);
+  const [filterStatus, setFilterStatus] = useState<string>('all');
+  const [searchTerm, setSearchTerm] = useState<string>(initialSearch);
+
+  // Fetch conversations list
+  const {
+    data: conversationsData,
+    isLoading,
+    refetch,
+  } = useQuery({
+    queryKey: ['conversations', currentWorkspace?.id, selectedAccountId, filterStatus, searchTerm],
+    queryFn: async () => {
+      const params: any = {
+        status: filterStatus,
+        search: searchTerm || undefined,
+        limit: 50,
+      };
+      if (selectedAccountId !== 'all') {
+        params.instagramAccountId = selectedAccountId;
+      }
+      const res = await api.get('/conversations', { params });
+      return res.data?.data || [];
+    },
+    enabled: Boolean(currentWorkspace?.id),
+    refetchInterval: 4000,
+  });
+
+  const conversations: Conversation[] = conversationsData || [];
+
+  // Handle initial or selected conversation
+  useEffect(() => {
+    if (conversations.length > 0) {
+      if (initialConvId) {
+        const match = conversations.find((c) => c._id === initialConvId);
+        if (match) setSelectedConversation(match);
+      } else if (!selectedConversation) {
+        setSelectedConversation(conversations[0]);
+      } else {
+        // Keep selected conversation in sync with latest data
+        const match = conversations.find((c) => c._id === selectedConversation._id);
+        if (match) setSelectedConversation(match);
+      }
+    }
+  }, [conversations, initialConvId]);
+
+  // Real-time listener via Socket.IO for new incoming messages across the workspace
+  useEffect(() => {
+    const socket = getSocket();
+
+    const handleMessageReceived = (data: any) => {
+      if (data?.workspaceId && currentWorkspace?.id && data.workspaceId !== currentWorkspace.id) {
+        return;
+      }
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      queryClient.refetchQueries({ queryKey: ['conversations'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+    };
+
+    const handleConversationUpdated = (data: any) => {
+      if (data?.workspaceId && currentWorkspace?.id && data.workspaceId !== currentWorkspace.id) {
+        return;
+      }
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      queryClient.refetchQueries({ queryKey: ['conversations'] });
+    };
+
+    socket.on('message:received', handleMessageReceived);
+    socket.on('conversation:updated', handleConversationUpdated);
+
+    return () => {
+      socket.off('message:received', handleMessageReceived);
+      socket.off('conversation:updated', handleConversationUpdated);
+    };
+  }, [queryClient, currentWorkspace?.id]);
+
+  const handleSelectConversation = (conv: Conversation) => {
+    setSelectedConversation(conv);
+    setSearchParams({ conversationId: conv._id });
+  };
+
+  const handleConversationUpdated = (updated: Conversation) => {
+    setSelectedConversation(updated);
+    queryClient.invalidateQueries({ queryKey: ['conversations'] });
+  };
+
+  return (
+    <div className="flex h-full w-full overflow-hidden">
+      {/* Column 1: Conversations List (w-80 or w-96) */}
+      <div className="w-80 md:w-96 h-full shrink-0">
+        <ConversationList
+          conversations={conversations}
+          selectedConversationId={selectedConversation?._id || null}
+          onSelect={handleSelectConversation}
+          isLoading={isLoading}
+          filterStatus={filterStatus}
+          onFilterChange={setFilterStatus}
+          searchTerm={searchTerm}
+          onSearchChange={setSearchTerm}
+        />
+      </div>
+
+      {/* Column 2: Active Message Thread */}
+      <div className="flex-1 h-full min-w-0">
+        {selectedConversation ? (
+          <MessageThread
+            key={selectedConversation._id}
+            conversation={selectedConversation}
+            onConversationUpdated={handleConversationUpdated}
+          />
+        ) : (
+          <div className="h-full flex items-center justify-center p-6 bg-white dark:bg-slate-900">
+            <EmptyState
+              icon={<MessageSquare className="w-8 h-8 text-brand-pink" />}
+              title="Select a conversation"
+              description="Choose a conversation from the left inbox column to review messages and send replies."
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Column 3: Contact Profile & Notes Details (Hidden on small screens) */}
+      {selectedConversation && (
+        <div className="w-80 hidden xl:block h-full shrink-0">
+          <ContactDetails
+            key={selectedConversation._id}
+            conversation={selectedConversation}
+            onUpdate={handleConversationUpdated}
+          />
+        </div>
+      )}
+    </div>
+  );
+};
+
