@@ -1,0 +1,15 @@
+{
+  "name": "instaflow-crm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "InstaFlow CRM — Multi-User Instagram CRM SaaS",
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "test:backend": "npm --prefix backend run test",
+    "build:backend": "npm --prefix backend run build",
+    "build:frontend": "npm --prefix frontend run build",
+    "seed": "npm --prefix backend run seed"
+  }
+}
+
