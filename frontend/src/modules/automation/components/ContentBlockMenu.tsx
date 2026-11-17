@@ -9,8 +9,6 @@ import {
   MoreHorizontal,
   Volume2,
   Video,
-  CreditCard,
-  Layers,
   CloudUpload,
   ChevronRight,
 } from 'lucide-react';
@@ -59,31 +57,6 @@ export const MAIN_BLOCK_OPTIONS: ContentBlockOption[] = [
 ];
 
 export const MORE_BLOCK_OPTIONS: ContentBlockOption[] = [
-  {
-    type: 'audio',
-    title: 'Audio',
-    description: 'Send voice snippets in chat',
-    icon: Volume2,
-  },
-  {
-    type: 'video',
-    title: 'Video',
-    description: 'Share video in chat',
-    icon: Video,
-  },
-  {
-    type: 'card',
-    title: 'Card',
-    description: 'Add images with buttons',
-    icon: CreditCard,
-  },
-  {
-    type: 'gallery',
-    title: 'Gallery',
-    description: 'Add up to 10 images with buttons',
-    icon: Layers,
-    upgradeBadge: true,
-  },
   {
     type: 'dynamic',
     title: 'Dynamic',

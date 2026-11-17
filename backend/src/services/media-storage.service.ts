@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import { getPublicBaseUrl } from '../utils/public-url.js';
 import { BadRequestError } from '../utils/errors.js';
 
 export type MediaType = 'pdf' | 'audio' | 'video' | 'image';
@@ -206,7 +207,8 @@ export class MediaStorageService {
           const thumbKey = `thumb_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.jpg`;
           const thumbPath = path.join(this.baseUploadDir, 'thumbnails', thumbKey);
           fs.writeFileSync(thumbPath, thumbBuffer);
-          const baseUrl = reqBaseUrl || env.BACKEND_URL || 'http://localhost:5000';
+          const isLocal = !reqBaseUrl || /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(reqBaseUrl.trim());
+    const baseUrl = isLocal ? getPublicBaseUrl() : reqBaseUrl;
           const cleanBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
           thumbnailUrl = `${cleanBase}/uploads/thumbnails/${thumbKey}`;
         }
@@ -215,7 +217,8 @@ export class MediaStorageService {
       }
     }
 
-    const baseUrl = reqBaseUrl || env.BACKEND_URL || 'http://localhost:5000';
+    const isLocal = !reqBaseUrl || /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(reqBaseUrl.trim());
+    const baseUrl = isLocal ? getPublicBaseUrl() : reqBaseUrl;
     const cleanBaseUrl = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
     const fileUrl = `${cleanBaseUrl}/uploads/${subfolder}/${storageKey}`;
 

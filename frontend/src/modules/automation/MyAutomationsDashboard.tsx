@@ -19,6 +19,7 @@ import {
   RotateCcw,
   CheckCircle2,
   FolderInput,
+  X,
 } from 'lucide-react';
 import { Automation, AutomationFolder } from '../../types';
 import { formatTimeAgo } from '../../lib/utils';
@@ -82,6 +83,8 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
 
   // Checkbox selections
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isDeletingBulk, setIsDeletingBulk] = useState(false);
+  const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
 
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,8 +95,9 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
       setNewFolderName('');
       setNewFolderOpen(false);
       onRefresh();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to create folder:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to create folder');
     } finally {
       setIsCreatingFolder(false);
     }
@@ -104,8 +108,9 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
       await api.post(`/automations/${auto._id}/duplicate`);
       onRefresh();
       setMenuOpenId(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to duplicate automation:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to duplicate automation');
     }
   };
 
@@ -114,21 +119,27 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
       await api.post(`/automations/${auto._id}/toggle`);
       onRefresh();
       setMenuOpenId(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to toggle automation status:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to toggle automation status');
     }
   };
 
   const handleDelete = async (auto: Automation, permanent = false) => {
-    if (permanent && !window.confirm('Permanently delete this automation? This cannot be undone.')) {
+    const confirmMsg = permanent
+      ? `Permanently delete "${auto.name}"? This cannot be undone.`
+      : `Move "${auto.name}" to Trash?`;
+    if (!window.confirm(confirmMsg)) {
       return;
     }
     try {
       await api.delete(`/automations/${auto._id}?permanent=${permanent}`);
+      setSelectedIds((prev) => prev.filter((id) => id !== auto._id));
       onRefresh();
       setMenuOpenId(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete automation:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to delete automation');
     }
   };
 
@@ -137,8 +148,73 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
       await api.post(`/automations/${auto._id}/restore`);
       onRefresh();
       setMenuOpenId(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to restore automation:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to restore automation');
+    }
+  };
+
+  const handleBulkDelete = async (permanent = false) => {
+    if (!selectedIds.length) return;
+    const confirmMsg = permanent
+      ? `Permanently delete ${selectedIds.length} automation(s)? This cannot be undone.`
+      : `Move ${selectedIds.length} automation(s) to Trash?`;
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      setIsDeletingBulk(true);
+      await api.post(`/automations/bulk-delete?permanent=${permanent}`, {
+        ids: selectedIds,
+        permanent,
+      });
+      setSelectedIds([]);
+      onRefresh();
+    } catch (err: any) {
+      console.error('Failed to bulk delete automations:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to delete selected automations');
+    } finally {
+      setIsDeletingBulk(false);
+    }
+  };
+
+  const handleBulkRestore = async () => {
+    if (!selectedIds.length) return;
+    try {
+      await api.post('/automations/bulk-restore', { ids: selectedIds });
+      setSelectedIds([]);
+      onRefresh();
+    } catch (err: any) {
+      console.error('Failed to bulk restore automations:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to restore selected automations');
+    }
+  };
+
+  const handleEmptyTrash = async () => {
+    if (!window.confirm('Are you sure you want to permanently delete all automations in Trash? This cannot be undone.')) {
+      return;
+    }
+    try {
+      await api.delete('/automations/trash');
+      setSelectedIds([]);
+      onRefresh();
+    } catch (err: any) {
+      console.error('Failed to empty trash:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to empty trash');
+    }
+  };
+
+  const handleBulkMoveToFolder = async (folderId: string | null) => {
+    if (!selectedIds.length) return;
+    try {
+      await Promise.all(
+        selectedIds.map((id) => api.patch(`/automations/${id}`, { folderId }))
+      );
+      setBulkMoveOpen(false);
+      setSelectedIds([]);
+      onRefresh();
+    } catch (err: any) {
+      console.error('Failed to move selected automations to folder:', err);
+      alert(err.response?.data?.message || err.message || 'Failed to move automations');
     }
   };
 
@@ -199,12 +275,23 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
 
         <div className="flex items-center gap-2">
           {isTrashView ? (
-            <button
-              onClick={onToggleTrashView}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors"
-            >
-              Back to My Automations
-            </button>
+            <>
+              {automations.length > 0 && (
+                <button
+                  onClick={handleEmptyTrash}
+                  className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Empty Trash</span>
+                </button>
+              )}
+              <button
+                onClick={onToggleTrashView}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors"
+              >
+                Back to My Automations
+              </button>
+            </>
           ) : (
             <button
               onClick={onOpenNewAutomation}
@@ -553,10 +640,17 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
                               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                               <button
                                 onClick={() => handleDelete(auto, false)}
-                                className="w-full px-3 py-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 font-medium"
+                                className="w-full px-3 py-1.5 text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2 font-medium"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span>Move to Trash</span>
+                              </button>
+                              <button
+                                onClick={() => handleDelete(auto, true)}
+                                className="w-full px-3 py-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2 font-medium"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete Permanently</span>
                               </button>
                             </>
                           )}
@@ -579,26 +673,58 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
             return (
               <div
                 key={auto._id}
-                onClick={() => onOpenAutomation(auto)}
-                className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-subtle hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 transition-all cursor-pointer flex flex-col justify-between group"
+                className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-subtle hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 transition-all flex flex-col justify-between group relative"
               >
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase ${
-                        auto.status === 'active'
-                          ? 'bg-[#E54D2E] text-white'
-                          : 'bg-slate-100 text-slate-500 border border-slate-200'
-                      }`}
-                    >
-                      {auto.status === 'active' ? '● LIVE' : auto.status === 'paused' ? 'STOPPED' : 'DRAFT'}
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      {formatTimeAgo(auto.updatedAt)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(auto._id)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if (e.target.checked) setSelectedIds((prev) => [...prev, auto._id]);
+                          else setSelectedIds((prev) => prev.filter((id) => id !== auto._id));
+                        }}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-3.5 h-3.5 cursor-pointer"
+                      />
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase ${
+                          auto.status === 'active'
+                            ? 'bg-[#E54D2E] text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {auto.status === 'active' ? '● LIVE' : auto.status === 'paused' ? 'STOPPED' : 'DRAFT'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-slate-400">
+                        {formatTimeAgo(auto.updatedAt)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isTrashView) {
+                            handleDelete(auto, true);
+                          } else {
+                            handleDelete(auto, false);
+                          }
+                        }}
+                        title={isTrashView ? 'Delete Forever' : 'Move to Trash'}
+                        className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors opacity-80 hover:opacity-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
-                  <h4 className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-blue-600 transition-colors line-clamp-1 mb-2">
+                  <h4
+                    onClick={() => onOpenAutomation(auto)}
+                    className="text-xs font-bold text-slate-900 dark:text-white hover:text-blue-600 transition-colors line-clamp-1 mb-2 cursor-pointer"
+                  >
                     {auto.name}
                   </h4>
 
@@ -617,6 +743,80 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Floating Bulk Actions Bar */}
+      {selectedIds.length > 0 && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900 text-white dark:bg-slate-800 px-5 py-3 rounded-2xl shadow-2xl border border-slate-700/80 flex items-center gap-4 animate-in fade-in slide-in-from-bottom-4 duration-200">
+          <div className="flex items-center gap-2 text-xs font-semibold pr-3 border-r border-slate-700">
+            <span className="w-5 h-5 rounded-full bg-blue-500 text-white flex items-center justify-center text-[10px] font-bold">
+              {selectedIds.length}
+            </span>
+            <span>Selected</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isTrashView ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleBulkRestore}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restore ({selectedIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBulkDelete(true)}
+                  disabled={isDeletingBulk}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Forever ({selectedIds.length})</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleBulkDelete(false)}
+                  disabled={isDeletingBulk}
+                  className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Move to Trash ({selectedIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBulkDelete(true)}
+                  disabled={isDeletingBulk}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Permanently ({selectedIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkMoveOpen(true)}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                >
+                  <FolderInput className="w-3.5 h-3.5" />
+                  <span>Move to Folder</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSelectedIds([])}
+            className="text-xs text-slate-400 hover:text-white transition-colors pl-3 border-l border-slate-700 flex items-center gap-1"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Cancel</span>
+          </button>
         </div>
       )}
 
@@ -722,6 +922,48 @@ export const MyAutomationsDashboard: React.FC<MyAutomationsDashboardProps> = ({
             <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 onClick={() => setMoveTarget(null)}
+                className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Move to Folder Modal */}
+      {bulkMoveOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 max-w-sm w-full shadow-2xl space-y-3">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Move {selectedIds.length} Automations
+            </h3>
+            <p className="text-xs text-slate-400">Select a destination folder:</p>
+
+            <div className="space-y-1.5 max-h-48 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => handleBulkMoveToFolder(null)}
+                className="w-full text-left p-2 rounded-lg text-xs hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium"
+              >
+                None (Root)
+              </button>
+              {folders.map((f) => (
+                <button
+                  key={f._id}
+                  type="button"
+                  onClick={() => handleBulkMoveToFolder(f._id)}
+                  className="w-full text-left p-2 rounded-lg text-xs hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium flex items-center gap-2"
+                >
+                  <FolderIcon className="w-3.5 h-3.5 text-blue-500" />
+                  <span>{f.name}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                onClick={() => setBulkMoveOpen(false)}
                 className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg"
               >
                 Cancel

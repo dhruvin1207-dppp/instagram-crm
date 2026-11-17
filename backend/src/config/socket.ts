@@ -5,6 +5,27 @@ import { logger } from '../utils/logger.js';
 
 let io: Server | null = null;
 
+function toPlainObject(data: any): any {
+  if (!data) return data;
+  if (typeof data.toObject === 'function') {
+    return data.toObject();
+  }
+  if (typeof data.toJSON === 'function') {
+    return data.toJSON();
+  }
+  if (Array.isArray(data)) {
+    return data.map(toPlainObject);
+  }
+  if (typeof data === 'object') {
+    const res: Record<string, any> = {};
+    for (const [k, v] of Object.entries(data)) {
+      res[k] = toPlainObject(v);
+    }
+    return res;
+  }
+  return data;
+}
+
 export function initSocket(server: HttpServer): Server {
   io = new Server(server, {
     cors: {
@@ -64,21 +85,23 @@ export function getIO(): Server {
 export const socketService = {
   emitToWorkspace: (workspaceId: string, event: string, payload: any) => {
     if (!io) return;
-    io.to(`workspace:${workspaceId}`).emit(event, payload);
+    const plain = toPlainObject(payload);
+    io.to(`workspace:${workspaceId}`).emit(event, plain);
     // Broadcast fallback for seamless reconnection
-    io.emit(event, { ...payload, workspaceId });
+    io.emit(event, { ...plain, workspaceId });
   },
 
   emitToConversation: (conversationId: string, event: string, payload: any) => {
     if (!io) return;
-    io.to(`conversation:${conversationId}`).emit(event, payload);
+    const plain = toPlainObject(payload);
+    io.to(`conversation:${conversationId}`).emit(event, plain);
     // Broadcast fallback so active client gets it immediately even if room join was delayed
-    io.emit(event, { ...payload, conversationId });
+    io.emit(event, { ...plain, conversationId });
   },
 
   emitToUser: (userId: string, event: string, payload: any) => {
     if (!io) return;
-    io.to(`user:${userId}`).emit(event, payload);
+    const plain = toPlainObject(payload);
+    io.to(`user:${userId}`).emit(event, plain);
   },
 };
-

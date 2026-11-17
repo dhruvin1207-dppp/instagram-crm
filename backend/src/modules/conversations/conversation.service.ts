@@ -8,6 +8,7 @@ import { decrypt } from '../../utils/crypto.js';
 import { socketService } from '../../config/socket.js';
 import { BadRequestError, NotFoundError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
+import { redisService } from '../../services/redis.service.js';
 
 export interface GetConversationsOptions {
   workspaceId: string;
@@ -30,6 +31,14 @@ export class ConversationService {
       page = 1,
       limit = 20,
     } = options;
+
+    // Cache-Aside with Redis (Transparent MongoDB Atlas fallback if Redis is down)
+    const cacheKey = `inbox:convs:${workspaceId}:${instagramAccountId || 'all'}:${status || 'all'}:${assignedTo || 'all'}:${page}:${limit}:${search ? search.trim() : ''}`;
+    const cached = await redisService.get<{ conversations: any[]; total: number; page: number; limit: number }>(cacheKey);
+    if (cached) {
+      logger.debug(`[Inbox Cache] Cache HIT for conversations: ${cacheKey}`);
+      return cached;
+    }
 
     const query: any = {
       workspaceId: new mongoose.Types.ObjectId(workspaceId),
@@ -98,15 +107,27 @@ export class ConversationService {
       }
     }
 
-    return {
+    const result = {
       conversations,
       total,
       page,
       limit,
     };
+
+    // Asynchronously cache result in Redis (TTL: 180s = 3 minutes)
+    redisService.set(cacheKey, result, 180).catch(() => {});
+
+    return result;
   }
 
   async getConversationById(workspaceId: string, conversationId: string) {
+    const cacheKey = `inbox:conv:${workspaceId}:${conversationId}`;
+    const cached = await redisService.get<any>(cacheKey);
+    if (cached) {
+      logger.debug(`[Inbox Cache] Cache HIT for conversation ${conversationId}`);
+      return cached;
+    }
+
     const conversation = await Conversation.findOne({
       _id: conversationId,
       workspaceId: new mongoose.Types.ObjectId(workspaceId),
@@ -126,6 +147,9 @@ export class ConversationService {
         { $set: { profilePictureUrl: c.profilePictureUrl } }
       ).exec().catch(() => {});
     }
+
+    // Asynchronously cache in Redis (TTL: 300s = 5 minutes)
+    redisService.set(cacheKey, conversation, 300).catch(() => {});
 
     return conversation;
   }
@@ -161,6 +185,9 @@ export class ConversationService {
 
     await conversation.save();
 
+    // Invalidate Redis cache so updated status/assignedTo immediately reflects
+    redisService.flushInboxCache(workspaceId, conversationId).catch(() => {});
+
     // Socket update
     socketService.emitToWorkspace(workspaceId, 'conversation:updated', conversation);
 
@@ -168,27 +195,65 @@ export class ConversationService {
   }
 
   async getMessages(workspaceId: string, conversationId: string, page = 1, limit = 50) {
+    const cacheKey = `inbox:msgs:${workspaceId}:${conversationId}:${page}:${limit}`;
+    const cached = await redisService.get<{ messages: any[]; total: number; page: number; limit: number }>(cacheKey);
+    if (cached) {
+      logger.debug(`[Inbox Cache] Cache HIT for messages in conversation ${conversationId}`);
+      Conversation.findOneAndUpdate(
+        { _id: new mongoose.Types.ObjectId(conversationId), status: 'unread' },
+        { $set: { unreadCount: 0, status: 'open' } },
+        { new: true }
+      ).then((updated) => {
+        if (updated) {
+          redisService.flushInboxCache(workspaceId, conversationId).catch(() => {});
+          socketService.emitToWorkspace(workspaceId, 'conversation:updated', updated);
+        }
+      }).catch(() => {});
+      return cached;
+    }
+
     const skip = (page - 1) * limit;
 
-    const [messages, total] = await Promise.all([
+    const [messagesDesc, total] = await Promise.all([
       Message.find({
         workspaceId: new mongoose.Types.ObjectId(workspaceId),
         conversationId: new mongoose.Types.ObjectId(conversationId),
       })
         .populate('senderUserId', 'name avatarUrl')
-        .sort({ sentAt: 1 })
+        .sort({ sentAt: -1 })
         .skip(skip)
-        .limit(limit),
+        .limit(limit)
+        .lean(),
       Message.countDocuments({
         workspaceId: new mongoose.Types.ObjectId(workspaceId),
         conversationId: new mongoose.Types.ObjectId(conversationId),
       }),
     ]);
 
-    // Mark conversation unreadCount as 0 when viewed
-    await Conversation.findByIdAndUpdate(conversationId, { unreadCount: 0 });
+    // Reverse to chronological order (oldest to newest) for proper thread rendering
+    const messages = messagesDesc.reverse();
 
-    return { messages, total, page, limit };
+    // Mark conversation unreadCount as 0 and status as 'open' when viewed
+    const activeConv = await Conversation.findOne({
+      _id: new mongoose.Types.ObjectId(conversationId),
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+    });
+    if (activeConv && (activeConv.unreadCount > 0 || activeConv.status === 'unread')) {
+      activeConv.unreadCount = 0;
+      if (activeConv.status === 'unread') {
+        activeConv.status = 'open';
+      }
+      await activeConv.save();
+      redisService.flushInboxCache(workspaceId, conversationId).catch(() => {});
+      socketService.emitToWorkspace(workspaceId, 'conversation:updated', activeConv);
+    }
+
+    const result = { messages, total, page, limit };
+
+    // Asynchronously cache in Redis (TTL: 60s for message threads to ensure fast freshness)
+    redisService.set(cacheKey, result, 60).catch(() => {});
+
+    return result;
   }
 
   async sendMessage(
@@ -276,6 +341,9 @@ export class ConversationService {
     // Populate sender info for frontend
     await messageDoc.populate('senderUserId', 'name avatarUrl');
 
+    // Invalidate Redis inbox cache so new message is immediately visible
+    redisService.flushInboxCache(workspaceId, conversation._id.toString()).catch(() => {});
+
     // Real-time broadcast
     socketService.emitToWorkspace(workspaceId, 'message:sent', {
       conversationId: conversation._id.toString(),
@@ -302,6 +370,79 @@ export class ConversationService {
 
     await contact.save();
     return contact;
+  }
+
+  async clearConversationMessages(workspaceId: string, conversationId: string) {
+    const conversation = await Conversation.findOne({
+      _id: conversationId,
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+    });
+
+    if (!conversation) throw new NotFoundError('Conversation not found');
+
+    // 1. Delete all messages for this conversation
+    const deleteResult = await Message.deleteMany({
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+      conversationId: conversation._id,
+    });
+
+    // 2. Reset conversation lastMessage preview and unread count
+    conversation.lastMessagePreview = '';
+    conversation.unreadCount = 0;
+    await conversation.save();
+
+    // 3. Invalidate Redis cache
+    redisService.flushInboxCache(workspaceId, conversation._id.toString()).catch(() => {});
+
+    // 4. Real-time broadcast
+    socketService.emitToWorkspace(workspaceId, 'conversation:messages-cleared', {
+      conversationId: conversation._id.toString(),
+    });
+    socketService.emitToConversation(conversation._id.toString(), 'conversation:messages-cleared', {
+      conversationId: conversation._id.toString(),
+    });
+    socketService.emitToWorkspace(workspaceId, 'conversation:updated', conversation);
+
+    return {
+      success: true,
+      deletedCount: deleteResult.deletedCount,
+      conversation,
+    };
+  }
+
+  async deleteConversation(workspaceId: string, conversationId: string) {
+    const conversation = await Conversation.findOne({
+      _id: conversationId,
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+    });
+
+    if (!conversation) throw new NotFoundError('Conversation not found');
+
+    // 1. Delete all messages for this conversation
+    await Message.deleteMany({
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+      conversationId: conversation._id,
+    });
+
+    // 2. Delete the conversation record
+    await Conversation.deleteOne({
+      _id: conversation._id,
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+    });
+
+    // 3. Invalidate Redis cache
+    redisService.flushInboxCache(workspaceId, conversation._id.toString()).catch(() => {});
+
+    // 4. Real-time broadcast
+    socketService.emitToWorkspace(workspaceId, 'conversation:deleted', {
+      conversationId: conversation._id.toString(),
+    });
+
+    return {
+      success: true,
+      message: 'Conversation and all messages deleted successfully',
+      conversationId,
+    };
   }
 }
 

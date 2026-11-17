@@ -267,17 +267,23 @@ export const AdsDetailsPanel: React.FC<AdsDetailsPanelProps> = ({
             </label>
             <div className="relative">
               <select
-                value={item.assignedTo?._id || 'unassigned'}
+                value={item.assignedTo?._id || item.assignedTo?.id || item.assignedTo || 'unassigned'}
                 onChange={handleAssignChange}
                 disabled={isAssigning || isLoadingMembers}
                 className="w-full appearance-none px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
               >
                 <option value="unassigned">Unassigned</option>
-                {members.map((m) => (
-                  <option key={m.user._id} value={m.user._id}>
-                    {m.user.firstName} {m.user.lastName} ({m.user.email})
-                  </option>
-                ))}
+                {members.map((m: any) => {
+                  const mId = m.userId?._id || m.userId || m._id || m.id || m.user?._id;
+                  const mName = m.name || (m.user ? `${m.user.firstName || ''} ${m.user.lastName || ''}`.trim() : '') || 'Member';
+                  const mEmail = m.email || m.user?.email || '';
+                  if (!mId) return null;
+                  return (
+                    <option key={mId} value={mId}>
+                      {mName} {mEmail ? `(${mEmail})` : ''}
+                    </option>
+                  );
+                })}
               </select>
               <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             </div>

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Node } from '@xyflow/react';
 import { FlowNodeData } from '../types';
+import { WhatsAppTemplateConfig } from './WhatsAppTemplateConfig';
 
 interface NodeConfigPanelProps {
   selectedNode: Node | null;
@@ -66,10 +67,10 @@ export const NodeConfigPanel: React.FC<NodeConfigPanelProps> = ({
             {nodeType === 'actionNode' && 'Actions Configuration'}
             {nodeType === 'conditionNode' && 'Condition Branching'}
             {nodeType === 'randomizerNode' && 'Randomizer Split'}
-            {nodeType === 'smartDelayNode' && 'Smart Delay Settings'}
             {nodeType === 'commentNode' && 'Note / Comment'}
             {nodeType === 'channelNode' && 'Channel Settings'}
             {nodeType === 'startAutomationNode' && 'Start Automation'}
+            {(nodeType === 'whatsappNode' || nodeType === 'whatsappTemplateNode') && 'WhatsApp Template Response'}
           </h3>
           <p className="text-[10px] text-slate-400">Node ID: {selectedNode.id}</p>
         </div>
@@ -467,47 +468,6 @@ export const NodeConfigPanel: React.FC<NodeConfigPanelProps> = ({
           </div>
         )}
 
-        {/* 6. SMART DELAY CONFIG */}
-        {nodeType === 'smartDelayNode' && (
-          <div className="space-y-4">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                Delay Duration
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  value={formData.delayConfig?.amount || 15}
-                  onChange={(e) =>
-                    handleFieldChange('delayConfig', {
-                      ...formData.delayConfig,
-                      amount: parseInt(e.target.value, 10) || 1,
-                      unit: formData.delayConfig?.unit || 'minutes',
-                    })
-                  }
-                  className="w-24 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs font-bold"
-                />
-                <select
-                  value={formData.delayConfig?.unit || 'minutes'}
-                  onChange={(e) =>
-                    handleFieldChange('delayConfig', {
-                      ...formData.delayConfig,
-                      amount: formData.delayConfig?.amount || 15,
-                      unit: e.target.value,
-                    })
-                  }
-                  className="flex-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs font-semibold"
-                >
-                  <option value="minutes">Minutes</option>
-                  <option value="hours">Hours</option>
-                  <option value="days">Days</option>
-                </select>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* 7. COMMENT NODE CONFIG */}
         {nodeType === 'commentNode' && (
           <div className="space-y-4">
@@ -588,6 +548,17 @@ export const NodeConfigPanel: React.FC<NodeConfigPanelProps> = ({
               </select>
             </div>
           </div>
+        )}
+
+        {/* 9. WHATSAPP TEMPLATE NODE CONFIG */}
+        {(nodeType === 'whatsappNode' || nodeType === 'whatsappTemplateNode') && (
+          <WhatsAppTemplateConfig
+            data={formData}
+            onChange={(updated) => {
+              setFormData(updated);
+              onUpdateNodeData(selectedNode.id, updated);
+            }}
+          />
         )}
       </div>
 

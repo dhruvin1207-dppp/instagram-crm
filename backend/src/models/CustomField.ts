@@ -1,6 +1,15 @@
 import mongoose, { Schema, Document, Model } from 'mongoose';
 
-export type CustomFieldType = 'text' | 'number' | 'date' | 'datetime' | 'boolean';
+export type CustomFieldType =
+  | 'text'
+  | 'number'
+  | 'date'
+  | 'datetime'
+  | 'boolean'
+  | 'dropdown'
+  | 'select'
+  | 'multiselect'
+  | 'multi_select';
 
 export interface ICustomField extends Document {
   workspaceId: mongoose.Types.ObjectId;
@@ -11,6 +20,8 @@ export interface ICustomField extends Document {
   type: CustomFieldType;
   description?: string;
   defaultValue?: any;
+  options?: string[];
+  isActive?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -24,10 +35,12 @@ const CustomFieldSchema = new Schema<ICustomField>(
     key: { type: String, trim: true },
     type: {
       type: String,
-      enum: ['text', 'number', 'date', 'datetime', 'boolean'],
+      enum: ['text', 'number', 'date', 'datetime', 'boolean', 'dropdown', 'select', 'multiselect', 'multi_select'],
       default: 'text',
       required: true,
     },
+    options: [{ type: String, trim: true }],
+    isActive: { type: Boolean, default: true },
     description: { type: String, trim: true },
     defaultValue: { type: Schema.Types.Mixed },
   },

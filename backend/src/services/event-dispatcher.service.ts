@@ -11,8 +11,10 @@ import { instagramAdAttributionService } from '../modules/instagram-ads/instagra
 import { socketService } from '../config/socket.js';
 import { logger } from '../utils/logger.js';
 import { automationService } from '../modules/automation/automation.service.js';
+import { basicAutomationService } from '../modules/automation/basic-automation.service.js';
 import { instagramAccountService } from '../modules/instagram-accounts/instagram-account.service.js';
 import { MetaApiService } from './meta-api.service.js';
+import { redisService } from './redis.service.js';
 
 export interface DispatchEventParams {
   workspaceId: string;
@@ -29,9 +31,14 @@ export class EventDispatcherService {
     const entries = payload.entry || [];
 
     for (const entry of entries) {
-      // 1. Check for Direct Messaging events (entry.messaging)
-      if (entry.messaging && Array.isArray(entry.messaging)) {
-        for (const msgEvent of entry.messaging) {
+      // 1. Check for Direct Messaging & Standby events (entry.messaging or entry.standby)
+      const messagingList = [
+        ...(Array.isArray(entry.messaging) ? entry.messaging : []),
+        ...(Array.isArray(entry.standby) ? entry.standby : []),
+      ];
+
+      if (messagingList.length > 0) {
+        for (const msgEvent of messagingList) {
           // Check for Meta Referral events (from ig.me/m/... link click)
           const referral =
             msgEvent.referral || msgEvent.postback?.referral || msgEvent.message?.referral;
@@ -51,13 +58,14 @@ export class EventDispatcherService {
             await this.handleReadEvent({
               workspaceId,
               instagramAccountId,
+              officialAccountId,
               msgEvent,
               eventDocId,
             });
             continue;
           }
 
-          if (msgEvent.message) {
+          if (msgEvent.message || msgEvent.postback) {
             await this.handleMessagingEvent({
               workspaceId,
               instagramAccountId,
@@ -99,7 +107,15 @@ export class EventDispatcherService {
   }) {
     const senderIgsid = msgEvent.sender?.id;
     const recipientId = msgEvent.recipient?.id;
-    const messageData = msgEvent.message;
+    const messageData =
+      msgEvent.message ||
+      (msgEvent.postback
+        ? {
+            text: msgEvent.postback.title || '',
+            mid: msgEvent.postback.mid,
+            postback: msgEvent.postback,
+          }
+        : null);
     const isEcho = Boolean(messageData?.is_echo);
 
     if (!senderIgsid || !messageData) return;
@@ -137,8 +153,15 @@ export class EventDispatcherService {
     // Find or create Contact
     let contact = await Contact.findOne({
       workspaceId: new mongoose.Types.ObjectId(workspaceId),
-      instagramAccountId: new mongoose.Types.ObjectId(instagramAccountId),
-      instagramScopedId: contactIgsid,
+      $or: [
+        {
+          instagramAccountId: new mongoose.Types.ObjectId(instagramAccountId),
+          instagramScopedId: contactIgsid,
+        },
+        {
+          instagramScopedId: contactIgsid,
+        },
+      ],
     });
 
     const fallbackPic = realUsername && !realUsername.startsWith('user_')
@@ -146,18 +169,41 @@ export class EventDispatcherService {
       : undefined;
 
     if (!contact) {
-      contact = await Contact.create({
-        workspaceId: new mongoose.Types.ObjectId(workspaceId),
-        instagramAccountId: new mongoose.Types.ObjectId(instagramAccountId),
-        instagramScopedId: contactIgsid,
-        username: realUsername || `user_${contactIgsid.slice(-6)}`,
-        fullName: realUsername || undefined,
-        profilePictureUrl: realProfilePic || fallbackPic,
-        lastInteractionAt: new Date(),
-        conversationCount: 1,
-        tags: ['New Contact'],
-      });
+      try {
+        contact = await Contact.create({
+          workspaceId: new mongoose.Types.ObjectId(workspaceId),
+          instagramAccountId: new mongoose.Types.ObjectId(instagramAccountId),
+          instagramScopedId: contactIgsid,
+          username: realUsername || `user_${contactIgsid.slice(-6)}`,
+          fullName: realUsername || undefined,
+          profilePictureUrl: realProfilePic || fallbackPic,
+          lastInteractionAt: new Date(),
+          conversationCount: 1,
+          tags: ['New Contact'],
+        });
+      } catch (err: any) {
+        if (err.code === 11000) {
+          contact = await Contact.findOne({
+            workspaceId: new mongoose.Types.ObjectId(workspaceId),
+            $or: [
+              {
+                instagramAccountId: new mongoose.Types.ObjectId(instagramAccountId),
+                instagramScopedId: contactIgsid,
+              },
+              {
+                instagramScopedId: contactIgsid,
+              },
+            ],
+          });
+          if (!contact) throw err;
+        } else {
+          throw err;
+        }
+      }
     } else {
+      if (contact.instagramAccountId?.toString() !== instagramAccountId) {
+        contact.instagramAccountId = new mongoose.Types.ObjectId(instagramAccountId);
+      }
       if (realUsername && (contact.username.startsWith('user_') || !contact.fullName)) {
         contact.username = realUsername;
         contact.fullName = realUsername;
@@ -213,6 +259,28 @@ export class EventDispatcherService {
 
     const replyWindowExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24-hr standard messaging window
 
+    // Format attachments safely (handling templates, images, files)
+    const formattedAttachments = attachments.map((att: any) => {
+      const attType = String(att.type || 'file').toLowerCase();
+      const rawUrl = att.payload?.url || att.url || '';
+      let title = att.title || att.payload?.title;
+      if (!title && attType === 'template') {
+        title = att.payload?.generic?.elements?.[0]?.title || 'Interactive Template';
+      }
+      return {
+        type: attType,
+        url: rawUrl,
+        title,
+        payload: att.payload || undefined,
+      };
+    });
+
+    const primaryType = formattedAttachments.length ? formattedAttachments[0].type : 'text';
+    const fallbackText = formattedAttachments.length && formattedAttachments[0].type === 'template'
+      ? (formattedAttachments[0].title || '[Template Message]')
+      : (formattedAttachments.length ? '[Attachment]' : '');
+    const resolvedText = (text && text.trim()) ? text : fallbackText;
+
     if (!conversation) {
       conversation = await Conversation.create({
         workspaceId: new mongoose.Types.ObjectId(workspaceId),
@@ -220,14 +288,16 @@ export class EventDispatcherService {
         contactId: contact._id,
         participantIgsid: contactIgsid,
         status: isEcho ? 'open' : 'unread',
-        lastMessagePreview: text || (attachments.length ? '[Attachment]' : 'New message'),
+        lastMessagePreview: resolvedText || 'New message',
         lastMessageAt: new Date(),
         lastMessageSender: isEcho ? 'user' : 'contact',
         unreadCount: isEcho ? 0 : 1,
         replyWindowExpiresAt,
       });
     } else {
-      conversation.lastMessagePreview = text || (attachments.length ? '[Attachment]' : 'New message');
+      conversation.contactId = contact._id;
+      conversation.instagramAccountId = new mongoose.Types.ObjectId(instagramAccountId);
+      conversation.lastMessagePreview = resolvedText || 'New message';
       conversation.lastMessageAt = new Date();
       conversation.lastMessageSender = isEcho ? 'user' : 'contact';
       if (!isEcho) {
@@ -240,12 +310,6 @@ export class EventDispatcherService {
       await conversation.save();
     }
 
-    // Format attachments
-    const formattedAttachments = attachments.map((att: any) => ({
-      type: att.type || 'file',
-      url: att.payload?.url || '',
-    }));
-
     // Create Message record
     const messageDoc = await Message.create({
       workspaceId: new mongoose.Types.ObjectId(workspaceId),
@@ -254,13 +318,44 @@ export class EventDispatcherService {
       contactId: contact._id,
       senderType: isEcho ? 'user' : 'contact',
       instagramMessageId: messageData.mid,
-      messageType: attachments.length ? (attachments[0].type as any) : 'text',
-      text,
+      messageType: primaryType,
+      text: resolvedText,
       attachments: formattedAttachments,
       deliveryStatus: 'delivered',
       isEcho,
       sentAt: new Date(msgEvent.timestamp || Date.now()),
     });
+
+    // Invalidate Redis inbox cache so new message appears in real-time
+    redisService.flushInboxCache(workspaceId, conversation._id.toString()).catch(() => {});
+
+    // Auto-mark prior user messages as 'read' when contact replies
+    if (!isEcho) {
+      try {
+        const priorUserMsgsQuery = {
+          conversationId: conversation._id,
+          senderType: 'user',
+          deliveryStatus: { $ne: 'read' },
+          sentAt: { $lte: new Date(msgEvent.timestamp || Date.now()) },
+        };
+        const updatedPrior = await Message.updateMany(priorUserMsgsQuery, {
+          $set: { deliveryStatus: 'read' },
+        });
+        if (updatedPrior.modifiedCount > 0) {
+          logger.info(`[EventDispatcher] Auto-marked ${updatedPrior.modifiedCount} prior user message(s) as 'read' on contact reply`);
+          socketService.emitToConversation(conversation._id.toString(), 'message:read', {
+            conversationId: conversation._id.toString(),
+            readAt: new Date(),
+          });
+          socketService.emitToWorkspace(workspaceId, 'message:read', {
+            conversationId: conversation._id.toString(),
+            readAt: new Date(),
+          });
+        }
+      } catch (err: any) {
+        logger.debug(`[EventDispatcher] Failed to auto-mark prior messages read: ${err.message}`);
+      }
+    }
 
     // Real-time notification via Socket.IO
     socketService.emitToWorkspace(workspaceId, 'message:received', {
@@ -381,7 +476,122 @@ export class EventDispatcherService {
         return;
       }
 
-      await automationService.dispatchTrigger({
+      // 2. Check if this is an interactive button click (Card button, Carousel button, or Quick Reply)
+      if (quickReplyPayload) {
+        const wasButtonClicked = await automationService.handleButtonClick({
+          workspaceId,
+          instagramAccountId,
+          contactIgsid,
+          payload: quickReplyPayload,
+          buttonTitle: msgEvent.postback?.title || text,
+          contact,
+          conversation,
+          officialAccountId,
+          sourceEventId: eventDocId,
+        });
+
+        if (wasButtonClicked) {
+          logger.info(`[EventDispatcher] Button click (${quickReplyPayload}) handled by automation workflow.`);
+          return;
+        }
+      }
+
+      // 3. Check for Conversation Starters (Ice Breakers) or Main Menu interaction
+      const isIceBreaker = quickReplyPayload?.startsWith('ICE_BREAKER_');
+      const isMainMenu = quickReplyPayload?.startsWith('MAIN_MENU_');
+
+      const csAutomation = await basicAutomationService.getByType(workspaceId, 'conversation_starters', instagramAccountId);
+      if (csAutomation && csAutomation.enabled && csAutomation.status === 'active') {
+        const questions = csAutomation.configuration?.questions || [];
+        const matchingQ = questions.find(
+          (q: any) =>
+            (isIceBreaker && quickReplyPayload === `ICE_BREAKER_${q.id}`) ||
+            (text && q.question && q.question.trim().toLowerCase() === text.trim().toLowerCase())
+        );
+
+        if (matchingQ) {
+          logger.info(`[EventDispatcher] Matched Conversation Starter question: "${matchingQ.question}"`);
+          await basicAutomationService.trackQuestionClick(workspaceId, matchingQ.id);
+          await basicAutomationService.executeBasicAutomation({
+            basicAuto: csAutomation,
+            workspaceId,
+            instagramAccountId,
+            contact,
+            conversation,
+            sourceEventId: eventDocId,
+            overrideReplyText: matchingQ.replyText,
+            overrideAutomationId: matchingQ.automationId,
+          });
+          return;
+        }
+      }
+
+      const mmAutomation = await basicAutomationService.getByType(workspaceId, 'main_menu', instagramAccountId);
+      if (mmAutomation && mmAutomation.enabled && mmAutomation.status === 'active') {
+        const items = mmAutomation.configuration?.menuItems || [];
+        const matchingItem = items.find(
+          (m: any) =>
+            (isMainMenu && quickReplyPayload === `MAIN_MENU_${m.id}`) ||
+            (text && m.title && m.title.trim().toLowerCase() === text.trim().toLowerCase())
+        );
+
+        if (matchingItem) {
+          logger.info(`[EventDispatcher] Matched Main Menu item: "${matchingItem.title}"`);
+          await basicAutomationService.trackQuestionClick(workspaceId, matchingItem.id);
+          if (matchingItem.replyText || matchingItem.automationId) {
+            await basicAutomationService.executeBasicAutomation({
+              basicAuto: mmAutomation,
+              workspaceId,
+              instagramAccountId,
+              contact,
+              conversation,
+              sourceEventId: eventDocId,
+              overrideReplyText: matchingItem.replyText,
+              overrideAutomationId: matchingItem.automationId,
+            });
+          }
+          return;
+        }
+      }
+
+      // 4. Story Mention Handling
+      if (isStoryInteraction) {
+        const storyTriggerRes = await automationService.dispatchTrigger({
+          workspaceId,
+          instagramAccountId,
+          triggerType: 'story_reply',
+          eventData: {
+            text,
+            contactId: contact._id.toString(),
+            contactUsername: contact.username,
+            contactIgsid,
+            conversationId: conversation._id.toString(),
+          },
+          sourceEventId: eventDocId,
+        });
+
+        if (storyTriggerRes && storyTriggerRes.matchedCount > 0) {
+          return;
+        }
+
+        // Check if Story Mention Reply Basic Automation is active
+        const smAutomation = await basicAutomationService.getByType(workspaceId, 'story_mention', instagramAccountId);
+        if (smAutomation && smAutomation.enabled && smAutomation.status === 'active') {
+          logger.info(`[EventDispatcher] Triggering Story Mention Reply for ${contact.username}`);
+          await basicAutomationService.executeBasicAutomation({
+            basicAuto: smAutomation,
+            workspaceId,
+            instagramAccountId,
+            contact,
+            conversation,
+            sourceEventId: eventDocId,
+          });
+          return;
+        }
+      }
+
+      // 5. Standard incoming message dispatch
+      const triggerRes = await automationService.dispatchTrigger({
         workspaceId,
         instagramAccountId,
         triggerType: 'new_message',
@@ -394,6 +604,37 @@ export class EventDispatcherService {
         },
         sourceEventId: eventDocId,
       });
+
+      // 6. Default Reply fallback when no workflow matched
+      if (!triggerRes || triggerRes.matchedCount === 0) {
+        const defAutomation = await basicAutomationService.getByType(workspaceId, 'default_reply', instagramAccountId);
+        if (defAutomation && defAutomation.enabled && defAutomation.status === 'active') {
+          // Debounce: prevent duplicate bot replies if Meta webhooks deliver in rapid succession (< 10 seconds)
+          // Only count successfully sent messages, not failed ones
+          const debounceWindowMs = 10 * 1000; // 10 seconds debounce
+          const recentBotReply = await Message.findOne({
+            conversationId: conversation._id,
+            senderType: 'user',
+            deliveryStatus: { $in: ['sent', 'delivered', 'read'] },
+            instagramMessageId: { $not: /^basic_/ },
+            sentAt: { $gte: new Date(Date.now() - debounceWindowMs) },
+          });
+
+          if (!recentBotReply) {
+            logger.info(`[EventDispatcher] No workflow matched. Triggering Default Reply for ${contact.username}`);
+            await basicAutomationService.executeBasicAutomation({
+              basicAuto: defAutomation,
+              workspaceId,
+              instagramAccountId,
+              contact,
+              conversation,
+              sourceEventId: eventDocId,
+            });
+          } else {
+            logger.info(`[EventDispatcher] Default reply debounced for ${contact.username} (recently replied within 10s).`);
+          }
+        }
+      }
     }
   }
 
@@ -803,27 +1044,40 @@ export class EventDispatcherService {
   private async handleReadEvent({
     workspaceId,
     instagramAccountId,
+    officialAccountId,
     msgEvent,
     eventDocId,
   }: {
     workspaceId: string;
     instagramAccountId: string;
+    officialAccountId?: string;
     msgEvent: any;
     eventDocId: string;
   }) {
-    const contactIgsid = msgEvent.sender?.id;
+    const senderId = msgEvent.sender?.id;
+    const recipientId = msgEvent.recipient?.id;
+    const possibleIgsids = [senderId, recipientId].filter(
+      (id) => Boolean(id) && id !== officialAccountId
+    );
+    const contactIgsid =
+      possibleIgsids[0] || (senderId !== officialAccountId ? senderId : recipientId);
     if (!contactIgsid) return;
 
     const readData = msgEvent.read;
-    const readTimestamp = msgEvent.timestamp ? new Date(msgEvent.timestamp) : new Date();
+    const watermarkMs = readData?.watermark || (msgEvent.timestamp ? Number(msgEvent.timestamp) : Date.now());
+    const readTimestamp = new Date(watermarkMs);
 
-    logger.info(`[EventDispatcher] Processing read receipt from contact ${contactIgsid} at ${readTimestamp.toISOString()}`);
+    logger.info(
+      `[EventDispatcher] Processing read receipt for contact ${contactIgsid} at ${readTimestamp.toISOString()}`
+    );
 
     // Find conversation by contact IGSID
     const conversation = await Conversation.findOne({
       workspaceId: new mongoose.Types.ObjectId(workspaceId),
-      instagramAccountId: new mongoose.Types.ObjectId(instagramAccountId),
-      participantIgsid: contactIgsid,
+      $or: [
+        { participantIgsid: contactIgsid },
+        { participantIgsid: { $in: [senderId, recipientId].filter(Boolean) } },
+      ],
     });
 
     if (!conversation) {
@@ -834,31 +1088,40 @@ export class EventDispatcherService {
     // Build query for messages to mark as read
     // On Instagram, when a user views a chat thread, all prior messages in that thread are marked read.
     // We add a 5-minute clock skew buffer to handle server time differences between Meta and local machine.
-    const maxReadTime = new Date(Math.max(readTimestamp.getTime(), Date.now()) + 5 * 60 * 1000);
+    const maxReadTime = new Date(Math.max(watermarkMs, Date.now()) + 5 * 60 * 1000);
+
+    const orConditions: any[] = [
+      { sentAt: { $lte: maxReadTime } },
+      { createdAt: { $lte: maxReadTime } },
+      { sentAt: { $exists: false } },
+    ];
+    if (readData?.mid) {
+      orConditions.push({ instagramMessageId: readData.mid });
+    }
 
     const query: any = {
       conversationId: conversation._id,
       senderType: 'user',
       deliveryStatus: { $ne: 'read' },
-      $or: [
-        { instagramMessageId: readData?.mid },
-        { sentAt: { $lte: maxReadTime } },
-        { createdAt: { $lte: maxReadTime } },
-        { sentAt: { $exists: false } },
-      ],
+      $or: orConditions,
     };
 
     const updateRes = await Message.updateMany(query, {
       $set: { deliveryStatus: 'read' },
     });
 
-    logger.info(`[EventDispatcher] Marked ${updateRes.modifiedCount} message(s) as 'read' in conversation ${conversation._id}`);
+    logger.info(
+      `[EventDispatcher] Marked ${updateRes.modifiedCount} message(s) as 'read' in conversation ${conversation._id}`
+    );
+
+    // Invalidate Redis inbox cache so refreshed and polled messages immediately reflect 'read'
+    await redisService.flushInboxCache(workspaceId, conversation._id.toString());
 
     // Emit real-time notification to the active conversation room and workspace
     const payload = {
       conversationId: conversation._id.toString(),
       mid: readData?.mid,
-      watermark: readData?.watermark || msgEvent.timestamp,
+      watermark: watermarkMs,
       readAt: readTimestamp,
     };
 

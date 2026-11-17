@@ -1,10 +1,13 @@
 import { Request, Response, NextFunction } from 'express';
 import { automationService } from './automation.service.js';
+import { whatsAppTemplateService } from './whatsapp-template.service.js';
 import { imageStorageService } from '../../services/image-storage.service.js';
+import { getPublicBaseUrl } from '../../utils/public-url.js';
 import { mediaStorageService, MediaType } from '../../services/media-storage.service.js';
 import { dynamicRequestService } from '../../services/dynamic-request.service.js';
 import { conversionEventService } from '../../services/conversion-event.service.js';
 import { Contact } from '../../models/Contact.js';
+import { Workspace } from '../../models/Workspace.js';
 import { DynamicRequestLog } from '../../models/DynamicRequestLog.js';
 import { sendSuccess } from '../../utils/response.js';
 
@@ -140,6 +143,47 @@ export class AutomationController {
     }
   }
 
+  async bulkDelete(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { ids, permanent } = req.body;
+      const isPermanent = permanent === true || req.query.permanent === 'true';
+      const result = await automationService.bulkDeleteAutomations(
+        req.workspace!._id.toString(),
+        ids || [],
+        isPermanent
+      );
+      return sendSuccess(
+        res,
+        result,
+        isPermanent ? 'Automations permanently deleted' : 'Automations moved to Trash'
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async bulkRestore(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { ids } = req.body;
+      const result = await automationService.bulkRestoreAutomations(
+        req.workspace!._id.toString(),
+        ids || []
+      );
+      return sendSuccess(res, result, 'Automations restored from Trash');
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async emptyTrash(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await automationService.emptyTrash(req.workspace!._id.toString());
+      return sendSuccess(res, result, 'Trash emptied successfully');
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async restore(req: Request, res: Response, next: NextFunction) {
     try {
       const automation = await automationService.restoreAutomation(
@@ -164,13 +208,27 @@ export class AutomationController {
     }
   }
 
+  async getRandomizerStats(req: Request, res: Response, next: NextFunction) {
+    try {
+      const stats = await automationService.getRandomizerStats(
+        req.workspace!._id.toString(),
+        req.params.id,
+        req.params.nodeId
+      );
+      return sendSuccess(res, stats);
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async uploadMedia(req: Request, res: Response, next: NextFunction) {
     try {
-      const { file, filename, mediaType, duration, thumbnail } = req.body;
-      const hostUrl = `${req.protocol}://${req.get('host')}`;
+      const { file, media, fileData, filename, mediaType, duration, thumbnail } = req.body;
+      const mediaPayload = file || media || fileData;
+      const hostUrl = getPublicBaseUrl();
       const result = await mediaStorageService.uploadBase64Media(
         (mediaType || 'pdf') as MediaType,
-        file,
+        mediaPayload,
         filename,
         hostUrl,
         { duration, thumbnail }
@@ -193,9 +251,10 @@ export class AutomationController {
 
   async uploadImage(req: Request, res: Response, next: NextFunction) {
     try {
-      const { image, filename } = req.body;
-      const hostUrl = `${req.protocol}://${req.get('host')}`;
-      const result = await imageStorageService.uploadBase64Image(image, filename, hostUrl);
+      const { image, file, media, fileData, filename } = req.body;
+      const imagePayload = image || file || media || fileData;
+      const hostUrl = getPublicBaseUrl();
+      const result = await imageStorageService.uploadBase64Image(imagePayload, filename, hostUrl);
       return sendSuccess(res, result, 'Image uploaded successfully');
     } catch (error) {
       next(error);
@@ -236,6 +295,7 @@ export class AutomationController {
         nodeId,
       } = req.body;
 
+      let resolvedContactId = testContactId;
       let contextVariables: Record<string, any> = {};
 
       if (testContactId) {
@@ -248,11 +308,29 @@ export class AutomationController {
         }
       }
 
+      if (!contextVariables.contact) {
+        const fallbackContact = await Contact.findOne({
+          workspaceId: req.workspace!._id,
+        }).sort({ updatedAt: -1 });
+
+        if (fallbackContact) {
+          resolvedContactId = fallbackContact._id.toString();
+          contextVariables = dynamicRequestService.buildContactContext(fallbackContact);
+        } else {
+          contextVariables = dynamicRequestService.buildContactContext({
+            _id: 'test_contact_id',
+            instagramScopedId: '1595136705270338',
+            username: 'test_user',
+            fullName: 'Test User',
+          });
+        }
+      }
+
       const result = await dynamicRequestService.executeRequest({
         workspaceId: req.workspace!._id.toString(),
         automationId,
         nodeId,
-        contactId: testContactId,
+        contactId: resolvedContactId,
         method: method || 'POST',
         url,
         headers: headers || [],
@@ -332,6 +410,83 @@ export class AutomationController {
       const result = await automationService.getExecutionById(workspaceId, id);
       return sendSuccess(res, result);
     } catch (error) {
+      next(error);
+    }
+  }
+
+  async getWhatsAppTemplates(req: Request, res: Response, next: NextFunction) {
+    try {
+      const workspaceId = req.workspace!._id.toString();
+      const ws = await Workspace.findById(workspaceId);
+      const apiKey =
+        (req.query.apiKey as string) ||
+        (req.headers['x-api-key'] as string) ||
+        ws?.settings?.whatsappApiKey ||
+        '';
+
+      if (!apiKey) {
+        // Return structured fallback preview templates with status indicating API key needed
+        return sendSuccess(
+          res,
+          {
+            configured: false,
+            apiKey: '',
+            templates: whatsAppTemplateService.getSampleTemplates(),
+            message: 'WhatsApp API Key (starts with ic_) is not configured yet. Configure it in Settings to fetch your live templates.',
+          },
+          'Sample templates returned (API key not configured)'
+        );
+      }
+
+      const result = await whatsAppTemplateService.fetchTemplates(apiKey);
+      return sendSuccess(
+        res,
+        {
+          configured: true,
+          apiKey,
+          count: result.count ?? result.templates.length,
+          templates: result.templates,
+          externalSuccess: result.success,
+          message: result.message,
+        },
+        result.success
+          ? `WhatsApp templates loaded successfully (${result.templates.length} templates)`
+          : result.message || 'Failed to fetch templates from external platform'
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async sendWhatsAppTemplate(req: Request, res: Response, next: NextFunction) {
+    try {
+      const workspaceId = req.workspace!._id.toString();
+      const ws = await Workspace.findById(workspaceId);
+      const apiKey =
+        req.body?.apiKey ||
+        (req.headers['x-api-key'] as string) ||
+        ws?.settings?.whatsappApiKey ||
+        '';
+
+      const { phone, templateId, bodyParams, headerParam } = req.body;
+      const result = await whatsAppTemplateService.sendTemplate({
+        apiKey,
+        phone,
+        templateId,
+        bodyParams,
+        headerParam,
+      });
+
+      return sendSuccess(res, result, 'WhatsApp template sent successfully');
+    } catch (error: any) {
+      if (error.response?.status) {
+        return res.status(error.response.status).json({
+          success: false,
+          status: error.response.status,
+          message: error.response.data?.error || error.response.data?.message || error.message,
+          data: error.response.data,
+        });
+      }
       next(error);
     }
   }

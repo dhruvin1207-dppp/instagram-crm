@@ -13,6 +13,27 @@ export class CustomFieldController {
     }
   }
 
+  async getCustomFieldById(req: Request, res: Response, next: NextFunction) {
+    try {
+      const workspaceId = req.workspace?._id?.toString() || (req as any).workspaceId;
+      const field = await customFieldService.getCustomFieldById(workspaceId, req.params.id);
+      return sendSuccess(res, field);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async evaluateCondition(req: Request, res: Response, next: NextFunction) {
+    try {
+      const workspaceId = req.workspace?._id?.toString() || (req as any).workspaceId;
+      const { contactId, condition } = req.body;
+      const result = await customFieldService.evaluateCustomFieldCondition(workspaceId, contactId, condition);
+      return sendSuccess(res, result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async createCustomField(req: Request, res: Response, next: NextFunction) {
     try {
       const workspaceId = req.workspace?._id?.toString() || (req as any).workspaceId;

@@ -61,8 +61,8 @@ export class ContactController {
       const tags = Array.isArray(req.body.tags)
         ? req.body.tags
         : req.body.tag
-        ? [req.body.tag]
-        : [];
+          ? [req.body.tag]
+          : [];
       const contact = await contactService.addTagsToContact(
         req.workspace!._id.toString(),
         req.params.contactId || req.params.id,
@@ -80,8 +80,8 @@ export class ContactController {
       const tags = Array.isArray(req.body?.tags)
         ? req.body.tags
         : tagToRemove
-        ? [tagToRemove]
-        : [];
+          ? [tagToRemove]
+          : [];
       const contact = await contactService.removeTagsFromContact(
         req.workspace!._id.toString(),
         req.params.contactId || req.params.id,
@@ -130,6 +130,16 @@ export class ContactController {
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', `attachment; filename="instaflow-contacts-${Date.now()}.csv"`);
       return res.status(200).send(csv);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getMessagingWindowStats(req: Request, res: Response, next: NextFunction) {
+    try {
+      const workspaceId = req.workspace!._id.toString();
+      const stats = await contactService.getMessagingWindowStats(workspaceId);
+      return sendSuccess(res, stats);
     } catch (error) {
       next(error);
     }

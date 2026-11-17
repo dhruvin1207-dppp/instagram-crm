@@ -2,6 +2,7 @@ import axios, { AxiosInstance } from 'axios';
 import { env } from '../config/env.js';
 import { MetaApiError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
+import { resolvePublicMediaUrl } from '../utils/public-url.js';
 
 export interface MetaProfileResponse {
   id: string;
@@ -19,6 +20,29 @@ export interface MetaSendMessageResponse {
 
 export interface MetaCommentReplyResponse {
   id: string;
+}
+
+export type MetaGenericTemplateButton =
+  | {
+      type: 'web_url';
+      url: string;
+      title: string;
+    }
+  | {
+      type: 'postback';
+      title: string;
+      payload: string;
+    };
+
+export interface MetaGenericTemplateElement {
+  title: string;
+  subtitle?: string;
+  image_url?: string;
+  default_action?: {
+    type: 'web_url';
+    url: string;
+  };
+  buttons?: MetaGenericTemplateButton[];
 }
 
 export class MetaApiService {
@@ -179,7 +203,72 @@ export class MetaApiService {
       },
     };
 
-    const response = await this.client.post(`/${instagramAccountId}/messages`, payload);
+    const response = await this.client.post(`/${instagramAccountId}/messages`, payload, {
+      timeout: 30000,
+    });
+    return response.data;
+  }
+
+  /**
+   * Sends an official Instagram generic template message (Card or Carousel of cards)
+   * Elements array: 1 card = single card, 2-10 cards = horizontal swipeable carousel
+   */
+  async sendGenericTemplate(
+    instagramAccountId: string,
+    recipientIgsid: string,
+    elements: MetaGenericTemplateElement[]
+  ): Promise<MetaSendMessageResponse> {
+    const payload = {
+      recipient: {
+        id: recipientIgsid,
+      },
+      message: {
+        attachment: {
+          type: 'template',
+          payload: {
+            template_type: 'generic',
+            elements: elements.slice(0, 10).map((el) => {
+              const elObj: any = {
+                title: (el.title || ' ').substring(0, 80),
+              };
+              if (el.subtitle) {
+                elObj.subtitle = el.subtitle.substring(0, 80);
+              }
+              if (el.image_url) {
+                elObj.image_url = resolvePublicMediaUrl(el.image_url);
+              }
+              if (el.default_action) {
+                elObj.default_action = el.default_action;
+              }
+              if (el.buttons && el.buttons.length > 0) {
+                elObj.buttons = el.buttons.slice(0, 3).map((btn) => {
+                  if (btn.type === 'web_url') {
+                    return {
+                      type: 'web_url',
+                      url: btn.url,
+                      title: (btn.title || 'View').substring(0, 20),
+                    };
+                  }
+                  return {
+                    type: 'postback',
+                    title: (btn.title || 'Select').substring(0, 20),
+                    payload: btn.payload || btn.title || 'BTN_CLICK',
+                  };
+                });
+              }
+              return elObj;
+            }),
+          },
+        },
+      },
+    };
+
+    logger.info(
+      `[MetaApiService] Sending generic template (${elements.length} cards) to ${recipientIgsid}`
+    );
+    const response = await this.client.post(`/${instagramAccountId}/messages`, payload, {
+      timeout: 30000,
+    });
     return response.data;
   }
 
@@ -205,7 +294,9 @@ export class MetaApiService {
       },
     };
 
-    const response = await this.client.post(`/${instagramAccountId}/messages`, payload);
+    const response = await this.client.post(`/${instagramAccountId}/messages`, payload, {
+      timeout: 60000,
+    });
     return response.data;
   }
 
@@ -231,7 +322,9 @@ export class MetaApiService {
       },
     };
 
-    const response = await this.client.post(`/${instagramAccountId}/messages`, payload);
+    const response = await this.client.post(`/${instagramAccountId}/messages`, payload, {
+      timeout: 60000,
+    });
     return response.data;
   }
 
@@ -257,7 +350,9 @@ export class MetaApiService {
       },
     };
 
-    const response = await this.client.post(`/${instagramAccountId}/messages`, payload);
+    const response = await this.client.post(`/${instagramAccountId}/messages`, payload, {
+      timeout: 60000,
+    });
     return response.data;
   }
 
@@ -447,5 +542,183 @@ export class MetaApiService {
     const response = await this.client.post(`/${pixelOrDatasetId}/events`, payload);
     return response.data;
   }
+
+  /**
+   * Checks whether an Instagram user follows the connected business account via Meta Graph API
+   */
+  async checkFollowerStatus(
+    igsid: string
+  ): Promise<{ status: 'follows' | 'not_follows' | 'unavailable'; isFollower?: boolean; warning?: string }> {
+    try {
+      const response = await this.client.get(`/${igsid}`, {
+        params: {
+          fields: 'is_user_follow_business,name,username',
+        },
+      });
+
+      if (response.data && typeof response.data.is_user_follow_business === 'boolean') {
+        const isFollower = response.data.is_user_follow_business;
+        return {
+          status: isFollower ? 'follows' : 'not_follows',
+          isFollower,
+        };
+      }
+
+      return {
+        status: 'unavailable',
+        warning: 'Follower relationship data is not exposed by Meta API for this contact.',
+      };
+    } catch (err: any) {
+      logger.warn(`[MetaApiService] checkFollowerStatus for ${igsid} failed: ${err.message}`);
+      return {
+        status: 'unavailable',
+        warning: `Meta API follower check unavailable: ${err.response?.data?.error?.message || err.message}`,
+      };
+    }
+  }
+
+  /**
+   * Sets Instagram Conversation Starters (Ice Breakers) via Messenger Profile API
+   */
+  async setIceBreakers(
+    instagramAccountId: string,
+    questions: Array<{ question: string; payload: string }>
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const formattedIceBreakers = questions.map((q) => ({
+        question: q.question,
+        payload: q.payload,
+      }));
+
+      // Try setting on the Instagram Account ID endpoint
+      const response = await this.client.post(
+        `/${instagramAccountId}/messenger_profile`,
+        {
+          platform: 'instagram',
+          ice_breakers: formattedIceBreakers,
+        },
+        {
+          params: { platform: 'instagram' },
+        }
+      );
+
+      logger.info(`[MetaApiService] Successfully set ice breakers for ${instagramAccountId}:`, response.data);
+      return { success: true };
+    } catch (err: any) {
+      logger.warn(`[MetaApiService] Failed to set ice breakers for ${instagramAccountId}: ${err.message}`);
+      // Fallback attempt on /me/messenger_profile
+      try {
+        await this.client.post(
+          `/me/messenger_profile`,
+          {
+            platform: 'instagram',
+            ice_breakers: questions.map((q) => ({
+              question: q.question,
+              payload: q.payload,
+            })),
+          },
+          {
+            params: { platform: 'instagram' },
+          }
+        );
+        return { success: true };
+      } catch (meErr: any) {
+        return {
+          success: false,
+          error: err.response?.data?.error?.message || err.message,
+        };
+      }
+    }
+  }
+
+  /**
+   * Clears Ice Breakers
+   */
+  async deleteIceBreakers(instagramAccountId: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      await this.client.delete(`/${instagramAccountId}/messenger_profile`, {
+        params: {
+          platform: 'instagram',
+        },
+        data: {
+          fields: ['ice_breakers'],
+        },
+      });
+      logger.info(`[MetaApiService] Deleted ice breakers for ${instagramAccountId}`);
+      return { success: true };
+    } catch (err: any) {
+      logger.warn(`[MetaApiService] Failed to delete ice breakers for ${instagramAccountId}: ${err.message}`);
+      return { success: false, error: err.response?.data?.error?.message || err.message };
+    }
+  }
+
+  /**
+   * Sets Persistent Menu (Main Menu)
+   */
+  async setPersistentMenu(
+    instagramAccountId: string,
+    menuItems: Array<{ title: string; payload?: string; url?: string; webUrl?: string; type?: string }>
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const callToActions = menuItems.map((item) => {
+        const targetUrl = item.url || item.webUrl;
+        if (targetUrl || item.type === 'web_url') {
+          return {
+            type: 'web_url',
+            title: (item.title || '').substring(0, 30),
+            url: targetUrl || 'https://instagram.com',
+          };
+        }
+        return {
+          type: 'postback',
+          title: (item.title || '').substring(0, 30),
+          payload: item.payload || `MAIN_MENU_${(item as any).id || (item.title || '').toUpperCase().replace(/\s+/g, '_')}`,
+        };
+      });
+
+      await this.client.post(
+        `/${instagramAccountId}/messenger_profile`,
+        {
+          platform: 'instagram',
+          persistent_menu: [
+            {
+              locale: 'default',
+              call_to_actions: callToActions,
+            },
+          ],
+        },
+        {
+          params: { platform: 'instagram' },
+        }
+      );
+      logger.info(`[MetaApiService] Set persistent menu for ${instagramAccountId}`);
+      return { success: true };
+    } catch (err: any) {
+      logger.warn(`[MetaApiService] Failed to set persistent menu for ${instagramAccountId}: ${err.message}`);
+      return { success: false, error: err.response?.data?.error?.message || err.message };
+    }
+  }
+
+  /**
+   * Clears Persistent Menu (Main Menu)
+   */
+  async deletePersistentMenu(instagramAccountId: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      await this.client.delete(`/${instagramAccountId}/messenger_profile`, {
+        params: {
+          platform: 'instagram',
+        },
+        data: {
+          fields: ['persistent_menu'],
+        },
+      });
+      logger.info(`[MetaApiService] Deleted persistent menu for ${instagramAccountId}`);
+      return { success: true };
+    } catch (err: any) {
+      logger.warn(`[MetaApiService] Failed to delete persistent menu for ${instagramAccountId}: ${err.message}`);
+      return { success: false, error: err.response?.data?.error?.message || err.message };
+    }
+  }
 }
+
 

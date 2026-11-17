@@ -25,6 +25,7 @@ const envSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().optional().default(''),
   GOOGLE_CLIENT_SECRET: z.string().optional().default(''),
   GOOGLE_REDIRECT_URI: z.string().optional().default(''),
+  REDIS_URL: z.string().optional().default('redis://127.0.0.1:6379'),
 });
 
 const parsed = envSchema.safeParse(process.env);

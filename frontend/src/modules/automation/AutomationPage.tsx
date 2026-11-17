@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Zap, Layers, GitCommit } from 'lucide-react';
 import { MyAutomationsDashboard } from './MyAutomationsDashboard';
+import { BasicAutomationsDashboard } from './BasicAutomationsDashboard';
+import { SequencesDashboard } from '../sequences/SequencesDashboard';
 import { BasicPlaceholderPage } from './BasicPlaceholderPage';
 import { SequencesPlaceholderPage } from './SequencesPlaceholderPage';
 import { AutomationTemplatesModal } from './AutomationTemplatesModal';
@@ -217,7 +219,10 @@ export const AutomationPage: React.FC = () => {
           onToggleViewMode={() => setViewMode((prev) => (prev === 'list' ? 'grid' : 'list'))}
           onOpenNewAutomation={() => setTemplatesModalOpen(true)}
           onOpenAutomation={(auto) => setEditingAutomation(auto)}
-          onRefresh={() => refetch()}
+          onRefresh={() => {
+            queryClient.invalidateQueries({ queryKey: ['automations'] });
+            refetch();
+          }}
           isTrashView={isTrashView}
           onToggleTrashView={() => setIsTrashView((prev) => !prev)}
           isLoading={isLoading}
@@ -225,11 +230,11 @@ export const AutomationPage: React.FC = () => {
       )}
 
       {navTab === 'basic' && (
-        <BasicPlaceholderPage onSwitchToMyAutomations={() => setNavTab('my_automations')} />
+        <BasicAutomationsDashboard />
       )}
 
       {navTab === 'sequences' && (
-        <SequencesPlaceholderPage onSwitchToMyAutomations={() => setNavTab('my_automations')} />
+        <SequencesDashboard onEditWorkflow={(auto) => setEditingAutomation(auto)} />
       )}
 
       {/* Templates Modal */}

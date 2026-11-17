@@ -3,6 +3,7 @@ import { Contact, IContact } from '../../models/Contact.js';
 import { Conversation } from '../../models/Conversation.js';
 import { Message } from '../../models/Message.js';
 import { NotFoundError } from '../../utils/errors.js';
+import { socketService } from '../../config/socket.js';
 
 export class ContactService {
   async getContacts(options: {
@@ -141,6 +142,7 @@ export class ContactService {
       { new: true }
     );
     if (!contact) throw new NotFoundError('Contact not found');
+    socketService.emitToWorkspace(workspaceId, 'contact:updated', contact);
     return contact;
   }
 
@@ -159,6 +161,7 @@ export class ContactService {
       { new: true }
     );
     if (!contact) throw new NotFoundError('Contact not found');
+    socketService.emitToWorkspace(workspaceId, 'contact:updated', contact);
     return contact;
   }
 
@@ -261,6 +264,28 @@ export class ContactService {
     });
 
     return [headers.join(','), ...rows].join('\n');
+  }
+
+  async getMessagingWindowStats(workspaceId: string) {
+    const wsId = new mongoose.Types.ObjectId(workspaceId);
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const [recentCount, outsideCount] = await Promise.all([
+      Contact.countDocuments({
+        workspaceId: wsId,
+        lastInteractionAt: { $gte: twentyFourHoursAgo },
+      }),
+      Contact.countDocuments({
+        workspaceId: wsId,
+        $or: [
+          { lastInteractionAt: { $lt: twentyFourHoursAgo } },
+          { lastInteractionAt: { $exists: false } },
+        ],
+      }),
+    ]);
+    return {
+      recentCount,
+      outsideCount,
+    };
   }
 }
 

@@ -11,8 +11,22 @@ const ROLE_HIERARCHY: Record<WorkspaceRole, number> = {
 
 export function requireRole(minimumRole: WorkspaceRole) {
   return (req: Request, res: Response, next: NextFunction) => {
+    // If the authenticated user is the workspace owner, always grant full permissions
+    if (
+      req.workspace &&
+      req.user &&
+      req.workspace.ownerId &&
+      req.workspace.ownerId.toString() === req.user._id.toString()
+    ) {
+      return next();
+    }
+
     if (!req.membership) {
       return next(new ForbiddenError('No workspace membership found on request'));
+    }
+
+    if (req.membership.role === 'owner') {
+      return next();
     }
 
     const userRoleWeight = ROLE_HIERARCHY[req.membership.role] || 0;

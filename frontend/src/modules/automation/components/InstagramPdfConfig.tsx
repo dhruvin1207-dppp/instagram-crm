@@ -16,6 +16,16 @@ import {
 import { ContentBlock } from '../types';
 import { api } from '../../../lib/api';
 
+const extractErrorMessage = (err: any, fallback: string): string => {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err;
+  if (typeof err.response?.data?.message === 'string') return err.response.data.message;
+  if (typeof err.response?.data?.error === 'string') return err.response.data.error;
+  if (typeof err.response?.data?.error?.message === 'string') return err.response.data.error.message;
+  if (typeof err.message === 'string') return err.message;
+  return fallback;
+};
+
 interface InstagramPdfConfigProps {
   block: ContentBlock;
   index: number;
@@ -83,6 +93,7 @@ export const InstagramPdfConfig: React.FC<InstagramPdfConfigProps> = ({
           const base64Data = reader.result as string;
 
           const res = await api.post('/automations/upload-media', {
+            file: base64Data,
             media: base64Data,
             mediaType: 'pdf',
             filename: file.name,
@@ -108,8 +119,7 @@ export const InstagramPdfConfig: React.FC<InstagramPdfConfigProps> = ({
             setUploadProgress(100);
           }
         } catch (err: any) {
-          const msg =
-            err.response?.data?.error || err.message || 'Failed to upload PDF file. Please try again.';
+          const msg = extractErrorMessage(err, 'Failed to upload PDF file. Please try again.');
           setUploadError(msg);
         } finally {
           setIsUploading(false);

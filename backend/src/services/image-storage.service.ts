@@ -3,6 +3,7 @@ import path from 'path';
 import axios from 'axios';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import { getPublicBaseUrl } from '../utils/public-url.js';
 import { BadRequestError } from '../utils/errors.js';
 
 export interface UploadImageResult {
@@ -107,7 +108,8 @@ export class ImageStorageService {
     logger.info(`[ImageStorage] Saved image ${storageKey} (${buffer.length} bytes)`);
 
     // Determine public URL
-    const baseUrl = reqBaseUrl || env.BACKEND_URL || 'http://localhost:5000';
+    const isLocal = !reqBaseUrl || /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(reqBaseUrl.trim());
+    const baseUrl = isLocal ? getPublicBaseUrl() : reqBaseUrl;
     const cleanBaseUrl = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
     const imageUrl = `${cleanBaseUrl}/uploads/images/${storageKey}`;
 

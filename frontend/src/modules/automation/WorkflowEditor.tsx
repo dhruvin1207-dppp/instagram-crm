@@ -37,6 +37,7 @@ import { SmartDelayNode } from './nodes/SmartDelayNode';
 import { CommentNode } from './nodes/CommentNode';
 import { ChannelNode } from './nodes/ChannelNode';
 import { StartAutomationNode } from './nodes/StartAutomationNode';
+import { WhatsAppNode } from './nodes/WhatsAppNode';
 import { ComponentSelectorPanel } from './components/ComponentSelectorPanel';
 import { NodeConfigPanel } from './components/NodeConfigPanel';
 import { AIUpgradeModal } from './components/AIUpgradeModal';
@@ -48,6 +49,9 @@ import { StartAutomationSidebar } from './components/StartAutomationSidebar';
 import { PickAutomationModal } from './components/PickAutomationModal';
 import { CreateAutomationModal } from './CreateAutomationModal';
 import { ActionsSidebar } from './components/ActionsSidebar';
+import { ConditionSidebar } from './components/ConditionSidebar';
+import { RandomizerSidebar } from './components/RandomizerSidebar';
+import { SmartDelaySidebar } from './components/SmartDelaySidebar';
 import { PerformNextActionsModal } from './components/PerformNextActionsModal';
 import { CreateBotFieldModal } from './components/CreateBotFieldModal';
 import { CreateTagModal } from './components/CreateTagModal';
@@ -73,11 +77,16 @@ const nodeTypes = {
   actionNode: ActionNode,
   actions: ActionNode,
   conditionNode: ConditionNode,
+  condition: ConditionNode,
   randomizerNode: RandomizerNode,
+  randomizer: RandomizerNode,
   smartDelayNode: SmartDelayNode,
+  smart_delay: SmartDelayNode,
   commentNode: CommentNode,
   channelNode: ChannelNode,
   startAutomationNode: StartAutomationNode,
+  whatsappNode: WhatsAppNode,
+  whatsappTemplateNode: WhatsAppNode,
 };
 
 interface WorkflowEditorProps {
@@ -147,6 +156,15 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
 
   // Left Configuration Sidebar & Modals for Actions Node (ManyChat-Inspired)
   const [selectedActionNodeId, setSelectedActionNodeId] = useState<string | null>(null);
+  const [selectedConditionNodeId, setSelectedConditionNodeId] = useState<string | null>(null);
+  const [selectedRandomizerNodeId, setSelectedRandomizerNodeId] = useState<string | null>(null);
+  const [selectedSmartDelayNodeId, setSelectedSmartDelayNodeId] = useState<string | null>(null);
+  const [pendingRandomizerConnect, setPendingRandomizerConnect] = useState<{
+    nodeId: string;
+    variationId: string;
+    variationColor?: string;
+  } | null>(null);
+  const [pendingSmartDelayConnect, setPendingSmartDelayConnect] = useState<string | null>(null);
   const [performNextActionsModalOpen, setPerformNextActionsModalOpen] = useState(false);
   const [createBotFieldModalOpen, setCreateBotFieldModalOpen] = useState(false);
   const [createTagModalOpen, setCreateTagModalOpen] = useState(false);
@@ -416,6 +434,236 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     (n) => n.id === selectedActionNodeId && (n.type === 'actionNode' || n.type === 'actions')
   );
 
+  const selectedConditionNode = nodes.find(
+    (n) => n.id === selectedConditionNodeId && (n.type === 'conditionNode' || n.type === 'condition')
+  );
+
+  const handleUpdateConditionNodeData = useCallback(
+    (nodeId: string, updatedData: Partial<FlowNodeData>) => {
+      setNodes((nds) => {
+        const next = nds.map((n) =>
+          n.id === nodeId ? { ...n, data: { ...n.data, ...updatedData } } : n
+        );
+        recordHistory(next, edges);
+        return next;
+      });
+      setIsSaved(false);
+    },
+    [edges, recordHistory, setNodes]
+  );
+
+  const [pendingConditionConnect, setPendingConditionConnect] = useState<{
+    nodeId: string;
+    branch: 'true' | 'false';
+  } | null>(null);
+
+  const connectedTrueNode = React.useMemo(() => {
+    if (!selectedConditionNode) return null;
+    const edge = edges.find(
+      (e) =>
+        e.source === selectedConditionNode.id &&
+        (e.sourceHandle === 'true' || e.sourceHandle === 'output_true' || e.sourceHandle === 'yes')
+    );
+    if (!edge) return null;
+    const targetNode = nodes.find((n) => n.id === edge.target);
+    return targetNode
+      ? {
+          id: targetNode.id,
+          title: (targetNode.data as FlowNodeData)?.title || targetNode.type || 'Next Step',
+          type: targetNode.type,
+        }
+      : null;
+  }, [edges, nodes, selectedConditionNode]);
+
+  const connectedFalseNode = React.useMemo(() => {
+    if (!selectedConditionNode) return null;
+    const edge = edges.find(
+      (e) =>
+        e.source === selectedConditionNode.id &&
+        (e.sourceHandle === 'false' ||
+          e.sourceHandle === 'output_false' ||
+          e.sourceHandle === 'no' ||
+          e.sourceHandle === 'if_not')
+    );
+    if (!edge) return null;
+    const targetNode = nodes.find((n) => n.id === edge.target);
+    return targetNode
+      ? {
+          id: targetNode.id,
+          title: (targetNode.data as FlowNodeData)?.title || targetNode.type || 'Next Step',
+          type: targetNode.type,
+        }
+      : null;
+  }, [edges, nodes, selectedConditionNode]);
+
+  const handleChooseNextStepForCondition = useCallback(
+    (nodeId: string, branch: 'true' | 'false') => {
+      setPendingConditionConnect({ nodeId, branch });
+      setComponentPanelOpen(true);
+    },
+    []
+  );
+
+  const handleDisconnectConditionBranch = useCallback(
+    (nodeId: string, branch: 'true' | 'false') => {
+      const validHandles =
+        branch === 'true'
+          ? ['true', 'output_true', 'yes']
+          : ['false', 'output_false', 'no', 'if_not'];
+      const nextEdges = edges.filter(
+        (e) => !(e.source === nodeId && validHandles.includes(e.sourceHandle || ''))
+      );
+      setEdges(nextEdges);
+      recordHistory(nodes, nextEdges);
+      setIsSaved(false);
+    },
+    [edges, nodes, recordHistory, setEdges]
+  );
+
+  const selectedRandomizerNode = nodes.find(
+    (n) =>
+      n.id === selectedRandomizerNodeId &&
+      (n.type === 'randomizerNode' || n.type === 'randomizer')
+  );
+
+  const handleUpdateRandomizerNodeData = useCallback(
+    (nodeId: string, updatedData: Partial<FlowNodeData>) => {
+      setNodes((nds) => {
+        const next = nds.map((n) =>
+          n.id === nodeId ? { ...n, data: { ...n.data, ...updatedData } } : n
+        );
+        recordHistory(next, edges);
+        return next;
+      });
+      setIsSaved(false);
+    },
+    [edges, recordHistory, setNodes]
+  );
+
+  const connectedRandomizerVariationsMap = React.useMemo(() => {
+    if (!selectedRandomizerNode) return {};
+    const map: Record<string, { id: string; title: string; type?: string } | null> = {};
+    const branches = (selectedRandomizerNode.data as FlowNodeData)?.randomizerBranches || [];
+    for (const b of branches) {
+      const edge = edges.find(
+        (e) =>
+          e.source === selectedRandomizerNode.id &&
+          (e.sourceHandle === b.id || e.sourceHandle === b.label)
+      );
+      if (edge) {
+        const targetNode = nodes.find((n) => n.id === edge.target);
+        if (targetNode) {
+          map[b.id] = {
+            id: targetNode.id,
+            title: (targetNode.data as FlowNodeData)?.title || targetNode.type || 'Next Step',
+            type: targetNode.type,
+          };
+        }
+      }
+    }
+    return map;
+  }, [edges, nodes, selectedRandomizerNode]);
+
+  const handleChooseNextStepForRandomizer = useCallback(
+    (nodeId: string, variationId: string, variationColor?: string) => {
+      setPendingRandomizerConnect({ nodeId, variationId, variationColor });
+      setComponentPanelOpen(true);
+    },
+    []
+  );
+
+  const handleDisconnectRandomizerVariation = useCallback(
+    (nodeId: string, variationId: string) => {
+      const nextEdges = edges.filter(
+        (e) =>
+          !(
+            e.source === nodeId &&
+            (e.sourceHandle === variationId ||
+              e.sourceHandle === variationId.replace(/^var_/, '').toUpperCase())
+          )
+      );
+      setEdges(nextEdges);
+      recordHistory(nodes, nextEdges);
+      setIsSaved(false);
+    },
+    [edges, nodes, recordHistory, setEdges]
+  );
+
+  const handleDeleteRandomizerVariation = useCallback(
+    (nodeId: string, variationId: string) => {
+      const nextEdges = edges.filter(
+        (e) =>
+          !(
+            e.source === nodeId &&
+            (e.sourceHandle === variationId ||
+              e.sourceHandle === variationId.replace(/^var_/, '').toUpperCase())
+          )
+      );
+      setEdges(nextEdges);
+      recordHistory(nodes, nextEdges);
+      setIsSaved(false);
+    },
+    [edges, nodes, recordHistory, setEdges]
+  );
+
+  const selectedSmartDelayNode = nodes.find(
+    (n) =>
+      n.id === selectedSmartDelayNodeId &&
+      (n.type === 'smartDelayNode' || n.type === 'smart_delay')
+  );
+
+  const handleUpdateSmartDelayNodeData = useCallback(
+    (nodeId: string, updatedData: Partial<FlowNodeData>) => {
+      setNodes((nds) => {
+        const next = nds.map((n) =>
+          n.id === nodeId ? { ...n, data: { ...n.data, ...updatedData } } : n
+        );
+        recordHistory(next, edges);
+        return next;
+      });
+      setIsSaved(false);
+    },
+    [edges, recordHistory, setNodes]
+  );
+
+  const connectedSmartDelayNextNode = React.useMemo(() => {
+    if (!selectedSmartDelayNode) return null;
+    const edge = edges.find(
+      (e) =>
+        e.source === selectedSmartDelayNode.id &&
+        (!e.sourceHandle || e.sourceHandle === 'output')
+    );
+    if (!edge) return null;
+    const targetNode = nodes.find((n) => n.id === edge.target);
+    return targetNode
+      ? {
+          id: targetNode.id,
+          title: (targetNode.data as FlowNodeData)?.title || targetNode.type || 'Next Step',
+          type: targetNode.type,
+        }
+      : null;
+  }, [edges, nodes, selectedSmartDelayNode]);
+
+  const handleChooseNextStepForSmartDelay = useCallback(
+    (nodeId: string) => {
+      setPendingSmartDelayConnect(nodeId);
+      setComponentPanelOpen(true);
+    },
+    []
+  );
+
+  const handleDisconnectSmartDelayNextStep = useCallback(
+    (nodeId: string) => {
+      const nextEdges = edges.filter(
+        (e) => !(e.source === nodeId && (!e.sourceHandle || e.sourceHandle === 'output'))
+      );
+      setEdges(nextEdges);
+      recordHistory(nodes, nextEdges);
+      setIsSaved(false);
+    },
+    [edges, nodes, recordHistory, setEdges]
+  );
+
   const handleUpdateStartAutomationNodeData = useCallback(
     (nodeId: string, updatedData: Partial<FlowNodeData>) => {
       setNodes((nds) => {
@@ -455,24 +703,130 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
       if (nodeToDup.type === 'actionNode') {
         setSelectedActionNodeId(newId);
       }
+      if (nodeToDup.type === 'instagramNode') {
+        setSelectedInstagramNodeId(newId);
+      }
+      if (nodeToDup.type === 'conditionNode' || nodeToDup.type === 'condition') {
+        setSelectedConditionNodeId(newId);
+      }
+      if (nodeToDup.type === 'randomizerNode' || nodeToDup.type === 'randomizer') {
+        setSelectedRandomizerNodeId(newId);
+      }
+      if (nodeToDup.type === 'smartDelayNode' || nodeToDup.type === 'smart_delay') {
+        setSelectedSmartDelayNodeId(newId);
+      }
     },
     [edges, nodes, recordHistory, setNodes]
   );
 
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
-      const nextNodes = nodes.filter((n) => n.id !== nodeId);
-      const nextEdges = edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
-      setNodes(nextNodes);
-      setEdges(nextEdges);
-      recordHistory(nextNodes, nextEdges);
+      setNodes((currentNodes) => {
+        const nextNodes = currentNodes
+          .filter((n) => n.id !== nodeId)
+          .map((n) => {
+            const d = n.data as FlowNodeData;
+            if (d?.contentBlocks || d?.buttons) {
+              const updatedBlocks = (d.contentBlocks || []).map((b) => ({
+                ...b,
+                buttons: (b.buttons || []).map((btn) =>
+                  btn.nextNodeId === nodeId ? { ...btn, nextNodeId: undefined } : btn
+                ),
+              }));
+              const updatedButtons = (d.buttons || []).map((btn) =>
+                btn.nextNodeId === nodeId ? { ...btn, nextNodeId: undefined } : btn
+              );
+              return {
+                ...n,
+                data: {
+                  ...d,
+                  contentBlocks: updatedBlocks,
+                  buttons: updatedButtons,
+                },
+              };
+            }
+            return n;
+          });
+
+        setEdges((currentEdges) => {
+          const nextEdges = currentEdges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+          recordHistory(nextNodes, nextEdges);
+          return nextEdges;
+        });
+
+        return nextNodes;
+      });
+
       setSelectedNode(null);
       setSelectedInstagramNodeId(null);
       setSelectedStartAutomationNodeId(null);
       setSelectedActionNodeId(null);
+      setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
+      setIsSaved(false);
     },
-    [edges, nodes, recordHistory, setEdges, setNodes]
+    [recordHistory, setEdges, setNodes]
   );
+
+  // Keyboard shortcut to delete currently selected node (Delete / Backspace)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        // 1. Check if any non-trigger nodes are selected in React Flow canvas
+        const selectedReactFlowNodes = nodes.filter(
+          (n) => n.selected && n.type !== 'triggerNode'
+        );
+        if (selectedReactFlowNodes.length > 0) {
+          e.preventDefault();
+          selectedReactFlowNodes.forEach((sn) => handleDeleteNode(sn.id));
+          return;
+        }
+
+        // 2. Check active sidebar / modal target node ID
+        const activeNodeId =
+          selectedConditionNodeId ||
+          selectedRandomizerNodeId ||
+          selectedSmartDelayNodeId ||
+          selectedInstagramNodeId ||
+          selectedActionNodeId ||
+          selectedStartAutomationNodeId ||
+          selectedNode?.id;
+
+        if (activeNodeId) {
+          const targetNode = nodes.find((n) => n.id === activeNodeId);
+          if (targetNode && targetNode.type !== 'triggerNode') {
+            e.preventDefault();
+            handleDeleteNode(activeNodeId);
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    handleDeleteNode,
+    nodes,
+    selectedActionNodeId,
+    selectedConditionNodeId,
+    selectedInstagramNodeId,
+    selectedNode,
+    selectedRandomizerNodeId,
+    selectedSmartDelayNodeId,
+    selectedStartAutomationNodeId,
+  ]);
 
   const handleSelectAutomationForNode = useCallback(
     (selectedAuto: Automation) => {
@@ -1432,6 +1786,8 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             onAddContentBlock: handleAddContentBlock,
             onOpenNodeConfig: handleOpenInstagramNodeConfig,
             onEditButton: handleEditButton,
+            onDuplicateNode: (nodeId: string) => handleDuplicateNode(nodeId),
+            onDeleteNode: (nodeId: string) => handleDeleteNode(nodeId),
           },
         };
       }
@@ -1449,6 +1805,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
               setSelectedInstagramNodeId(null);
               setSelectedNode(null);
               setSelectedActionNodeId(null);
+              setSelectedConditionNodeId(null);
+              setSelectedRandomizerNodeId(null);
+              setSelectedSmartDelayNodeId(null);
             },
             onDuplicateNode: (nodeId: string) => handleDuplicateNode(nodeId),
             onDeleteNode: (nodeId: string) => handleDeleteNode(nodeId),
@@ -1465,11 +1824,101 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
               setSelectedStartAutomationNodeId(null);
               setSelectedInstagramNodeId(null);
               setSelectedNode(null);
+              setSelectedConditionNodeId(null);
+              setSelectedRandomizerNodeId(null);
+              setSelectedSmartDelayNodeId(null);
             },
             onOpenPerformActionsModal: (nodeId: string) => {
               setSelectedActionNodeId(nodeId);
               setActionNodeTargetId(nodeId);
               setPerformNextActionsModalOpen(true);
+              setSelectedStartAutomationNodeId(null);
+              setSelectedInstagramNodeId(null);
+              setSelectedNode(null);
+              setSelectedConditionNodeId(null);
+              setSelectedRandomizerNodeId(null);
+              setSelectedSmartDelayNodeId(null);
+            },
+            onDuplicateNode: (nodeId: string) => handleDuplicateNode(nodeId),
+            onDeleteNode: (nodeId: string) => handleDeleteNode(nodeId),
+          },
+        };
+      }
+      if (node.type === 'conditionNode' || node.type === 'condition') {
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            onOpenConditionConfig: (nodeId: string) => {
+              setSelectedConditionNodeId(nodeId);
+              setSelectedActionNodeId(null);
+              setSelectedStartAutomationNodeId(null);
+              setSelectedInstagramNodeId(null);
+              setSelectedNode(null);
+              setSelectedRandomizerNodeId(null);
+              setSelectedSmartDelayNodeId(null);
+            },
+            onOpenNodeConfig: (nodeId: string) => {
+              setSelectedConditionNodeId(nodeId);
+              setSelectedActionNodeId(null);
+              setSelectedStartAutomationNodeId(null);
+              setSelectedInstagramNodeId(null);
+              setSelectedNode(null);
+              setSelectedRandomizerNodeId(null);
+              setSelectedSmartDelayNodeId(null);
+            },
+            onDuplicateNode: (nodeId: string) => handleDuplicateNode(nodeId),
+            onDeleteNode: (nodeId: string) => handleDeleteNode(nodeId),
+          },
+        };
+      }
+      if (node.type === 'randomizerNode' || node.type === 'randomizer') {
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            onOpenRandomizerConfig: (nodeId: string) => {
+              setSelectedRandomizerNodeId(nodeId);
+              setSelectedConditionNodeId(null);
+              setSelectedActionNodeId(null);
+              setSelectedStartAutomationNodeId(null);
+              setSelectedInstagramNodeId(null);
+              setSelectedNode(null);
+              setSelectedSmartDelayNodeId(null);
+            },
+            onOpenNodeConfig: (nodeId: string) => {
+              setSelectedRandomizerNodeId(nodeId);
+              setSelectedConditionNodeId(null);
+              setSelectedActionNodeId(null);
+              setSelectedStartAutomationNodeId(null);
+              setSelectedInstagramNodeId(null);
+              setSelectedNode(null);
+              setSelectedSmartDelayNodeId(null);
+            },
+            onDuplicateNode: (nodeId: string) => handleDuplicateNode(nodeId),
+            onDeleteNode: (nodeId: string) => handleDeleteNode(nodeId),
+          },
+        };
+      }
+      if (node.type === 'smartDelayNode' || node.type === 'smart_delay') {
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            onOpenSmartDelayConfig: (nodeId: string) => {
+              setSelectedSmartDelayNodeId(nodeId);
+              setSelectedRandomizerNodeId(null);
+              setSelectedConditionNodeId(null);
+              setSelectedActionNodeId(null);
+              setSelectedStartAutomationNodeId(null);
+              setSelectedInstagramNodeId(null);
+              setSelectedNode(null);
+            },
+            onOpenNodeConfig: (nodeId: string) => {
+              setSelectedSmartDelayNodeId(nodeId);
+              setSelectedRandomizerNodeId(null);
+              setSelectedConditionNodeId(null);
+              setSelectedActionNodeId(null);
               setSelectedStartAutomationNodeId(null);
               setSelectedInstagramNodeId(null);
               setSelectedNode(null);
@@ -1479,7 +1928,36 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           },
         };
       }
-      return node;
+      if (node.type === 'whatsappNode' || node.type === 'whatsappTemplateNode') {
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            onOpenNodeConfig: (nodeId: string) => {
+              const target = nodes.find((n) => n.id === nodeId);
+              if (target) {
+                setSelectedNode(target);
+                setSelectedInstagramNodeId(null);
+                setSelectedStartAutomationNodeId(null);
+                setSelectedActionNodeId(null);
+                setSelectedConditionNodeId(null);
+                setSelectedRandomizerNodeId(null);
+                setSelectedSmartDelayNodeId(null);
+              }
+            },
+            onDuplicateNode: (nodeId: string) => handleDuplicateNode(nodeId),
+            onDeleteNode: (nodeId: string) => handleDeleteNode(nodeId),
+          },
+        };
+      }
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          onDuplicateNode: (nodeId: string) => handleDuplicateNode(nodeId),
+          onDeleteNode: (nodeId: string) => handleDeleteNode(nodeId),
+        },
+      };
     });
   }, [
     nodes,
@@ -1517,12 +1995,37 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   // Connecting handles
   const onConnect = useCallback(
     (connection: Connection) => {
+      const isTrueBranch =
+        connection.sourceHandle === 'true' ||
+        connection.sourceHandle === 'output_true' ||
+        connection.sourceHandle === 'yes';
+      const isFalseBranch =
+        connection.sourceHandle === 'false' ||
+        connection.sourceHandle === 'output_false' ||
+        connection.sourceHandle === 'no' ||
+        connection.sourceHandle === 'if_not';
+
+      const sourceNode = nodes.find((n) => n.id === connection.source);
+      let strokeColor = '#0090FF';
+      if (isTrueBranch) {
+        strokeColor = '#10B981';
+      } else if (isFalseBranch) {
+        strokeColor = '#F59E0B';
+      } else if (sourceNode?.type === 'randomizerNode' || sourceNode?.type === 'randomizer') {
+        const branches = (sourceNode.data as FlowNodeData)?.randomizerBranches || [];
+        const varIdx = branches.findIndex(
+          (b) => b.id === connection.sourceHandle || b.label === connection.sourceHandle
+        );
+        const palette = ['#3B82F6', '#F59E0B', '#8B5CF6', '#10B981', '#F43F5E', '#06B6D4', '#6366F1'];
+        strokeColor = varIdx >= 0 ? palette[varIdx % palette.length] : '#8B5CF6';
+      }
+
       const newEdge: Edge = {
         ...connection,
         id: `e_${connection.source}_${connection.target}_${Date.now()}`,
         type: 'smoothstep',
         animated: true,
-        style: { stroke: '#0090FF', strokeWidth: 2 },
+        style: { stroke: strokeColor, strokeWidth: 2 },
       };
 
       let latestNodes = nodes;
@@ -1570,24 +2073,63 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         setLeftConfigSidebarOpen(false);
         setSelectedStartAutomationNodeId(null);
         setSelectedActionNodeId(null);
+        setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
         setSelectedInstagramNodeId(node.id);
         setSelectedNode(null);
       } else if (node.type === 'startAutomationNode') {
         setLeftConfigSidebarOpen(false);
         setSelectedInstagramNodeId(null);
         setSelectedActionNodeId(null);
+        setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
         setSelectedStartAutomationNodeId(node.id);
         setSelectedNode(null);
       } else if (node.type === 'actionNode' || node.type === 'actions') {
         setLeftConfigSidebarOpen(false);
         setSelectedInstagramNodeId(null);
         setSelectedStartAutomationNodeId(null);
+        setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
         setSelectedActionNodeId(node.id);
+        setSelectedNode(null);
+      } else if (node.type === 'conditionNode' || node.type === 'condition') {
+        setLeftConfigSidebarOpen(false);
+        setSelectedInstagramNodeId(null);
+        setSelectedStartAutomationNodeId(null);
+        setSelectedActionNodeId(null);
+        setSelectedConditionNodeId(node.id);
+        setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
+        setSelectedNode(null);
+      } else if (node.type === 'randomizerNode' || node.type === 'randomizer') {
+        setLeftConfigSidebarOpen(false);
+        setSelectedInstagramNodeId(null);
+        setSelectedStartAutomationNodeId(null);
+        setSelectedActionNodeId(null);
+        setSelectedConditionNodeId(null);
+        setSelectedSmartDelayNodeId(null);
+        setSelectedRandomizerNodeId(node.id);
+        setSelectedNode(null);
+      } else if (node.type === 'smartDelayNode' || node.type === 'smart_delay') {
+        setLeftConfigSidebarOpen(false);
+        setSelectedInstagramNodeId(null);
+        setSelectedStartAutomationNodeId(null);
+        setSelectedActionNodeId(null);
+        setSelectedConditionNodeId(null);
+        setSelectedRandomizerNodeId(null);
+        setSelectedSmartDelayNodeId(node.id);
         setSelectedNode(null);
       } else {
         setSelectedInstagramNodeId(null);
         setSelectedStartAutomationNodeId(null);
         setSelectedActionNodeId(null);
+        setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
         setSelectedNode(node);
       }
       setComponentPanelOpen(false);
@@ -1600,6 +2142,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     setSelectedInstagramNodeId(null);
     setSelectedStartAutomationNodeId(null);
     setSelectedActionNodeId(null);
+    setSelectedConditionNodeId(null);
+    setSelectedRandomizerNodeId(null);
+    setSelectedSmartDelayNodeId(null);
   }, []);
 
   // Spawn new component from Right-side Component Selector Panel
@@ -1658,24 +2203,44 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         };
         break;
       case 'conditionNode':
+      case 'condition':
         defaultData = {
           title: 'Condition',
-          conditions: [{ field: 'Tag', operator: 'contains', value: 'VIP' }],
+          operator: 'all',
+          conditionOperator: 'all',
+          conditions: [],
         };
         break;
       case 'randomizerNode':
+      case 'randomizer':
         defaultData = {
           title: 'Randomizer',
+          randomEveryTime: false,
           randomizerBranches: [
-            { id: 'b_a', label: 'Variation A', percentage: 50 },
-            { id: 'b_b', label: 'Variation B', percentage: 50 },
+            { id: 'var_a', label: 'A', percentage: 33 },
+            { id: 'var_b', label: 'B', percentage: 33 },
+            { id: 'var_c', label: 'C', percentage: 34 },
           ],
         };
         break;
       case 'smartDelayNode':
+      case 'smart_delay':
         defaultData = {
           title: 'Smart Delay',
-          delayConfig: { amount: 15, unit: 'minutes' },
+          smartDelayConfig: {
+            mode: 'duration',
+            amount: 23,
+            unit: 'hours',
+            specificHoursEnabled: false,
+            startTime: '08:00',
+            endTime: '22:00',
+            days: ['any_day'],
+            dateType: 'dynamic',
+            shiftEnabled: false,
+            shiftValue: 1,
+            shiftUnit: 'days',
+          },
+          delayConfig: { amount: 23, unit: 'hours' },
         };
         break;
       case 'commentNode':
@@ -1696,6 +2261,17 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           executionMode: 'wait',
         };
         break;
+      case 'whatsappNode':
+      case 'whatsappTemplateNode':
+        defaultData = {
+          title: 'WhatsApp Template',
+          subtitle: 'Send WhatsApp template',
+          phone: '{{phone}}',
+          templateId: '',
+          bodyParams: [],
+          headerParam: undefined,
+        };
+        break;
     }
 
     const newNode: Node = {
@@ -1708,34 +2284,104 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
     const nextNodes = [...nodes, newNode];
     setNodes(nextNodes);
 
-    // Auto-connect from previously selected or last node if eligible
     let nextEdges = edges;
-    const sourceNode = selectedNode || lastNode;
-    if (sourceNode && sourceNode.type !== 'commentNode' && type !== 'commentNode') {
-      const autoEdge: Edge = {
-        id: `e_${sourceNode.id}_${newId}`,
-        source: sourceNode.id,
+    if (pendingConditionConnect) {
+      const isTrue = pendingConditionConnect.branch === 'true';
+      const newEdge: Edge = {
+        id: `e_${pendingConditionConnect.nodeId}_${newId}_${Date.now()}`,
+        source: pendingConditionConnect.nodeId,
+        sourceHandle: pendingConditionConnect.branch,
         target: newId,
-        sourceHandle: 'output',
         targetHandle: 'input',
         type: 'smoothstep',
-        style: { stroke: '#0090FF', strokeWidth: 2 },
+        animated: true,
+        style: { stroke: isTrue ? '#10B981' : '#F59E0B', strokeWidth: 2 },
       };
-      nextEdges = [...edges, autoEdge];
+      nextEdges = [...edges, newEdge];
       setEdges(nextEdges);
+      setPendingConditionConnect(null);
+    } else if (pendingRandomizerConnect) {
+      const newEdge: Edge = {
+        id: `e_${pendingRandomizerConnect.nodeId}_${pendingRandomizerConnect.variationId}_${newId}_${Date.now()}`,
+        source: pendingRandomizerConnect.nodeId,
+        sourceHandle: pendingRandomizerConnect.variationId,
+        target: newId,
+        targetHandle: 'input',
+        type: 'smoothstep',
+        animated: true,
+        style: {
+          stroke: pendingRandomizerConnect.variationColor || '#8B5CF6',
+          strokeWidth: 2,
+        },
+      };
+      nextEdges = [...edges, newEdge];
+      setEdges(nextEdges);
+      setPendingRandomizerConnect(null);
+    } else if (pendingSmartDelayConnect) {
+      const newEdge: Edge = {
+        id: `e_${pendingSmartDelayConnect}_${newId}_${Date.now()}`,
+        source: pendingSmartDelayConnect,
+        sourceHandle: 'output',
+        target: newId,
+        targetHandle: 'input',
+        type: 'smoothstep',
+        animated: true,
+        style: { stroke: '#ff7052', strokeWidth: 2 },
+      };
+      nextEdges = [...edges, newEdge];
+      setEdges(nextEdges);
+      setPendingSmartDelayConnect(null);
     }
-
     recordHistory(nextNodes, nextEdges);
+
     if (type === 'startAutomationNode') {
       setSelectedStartAutomationNodeId(newId);
       setSelectedNode(null);
       setSelectedInstagramNodeId(null);
       setSelectedActionNodeId(null);
+      setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
     } else if (type === 'actionNode') {
       setSelectedActionNodeId(newId);
       setSelectedNode(null);
       setSelectedInstagramNodeId(null);
       setSelectedStartAutomationNodeId(null);
+      setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
+    } else if (type === 'conditionNode' || type === 'condition') {
+      setSelectedConditionNodeId(newId);
+      setSelectedNode(null);
+      setSelectedInstagramNodeId(null);
+      setSelectedStartAutomationNodeId(null);
+      setSelectedActionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
+    } else if (type === 'randomizerNode' || type === 'randomizer') {
+      setSelectedRandomizerNodeId(newId);
+      setSelectedNode(null);
+      setSelectedInstagramNodeId(null);
+      setSelectedStartAutomationNodeId(null);
+      setSelectedActionNodeId(null);
+      setSelectedConditionNodeId(null);
+      setSelectedSmartDelayNodeId(null);
+    } else if (type === 'smartDelayNode' || type === 'smart_delay') {
+      setSelectedSmartDelayNodeId(newId);
+      setSelectedNode(null);
+      setSelectedInstagramNodeId(null);
+      setSelectedStartAutomationNodeId(null);
+      setSelectedActionNodeId(null);
+      setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+    } else if (type === 'instagramNode') {
+      setSelectedInstagramNodeId(newId);
+      setSelectedNode(null);
+      setSelectedStartAutomationNodeId(null);
+      setSelectedActionNodeId(null);
+      setSelectedConditionNodeId(null);
+      setSelectedRandomizerNodeId(null);
+      setSelectedSmartDelayNodeId(null);
     } else {
       setSelectedNode(newNode);
     }
@@ -1784,6 +2430,66 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             setValidationError('All Start Automation nodes must have an automation selected before publishing.');
             setIsSaving(false);
             return false;
+          }
+        }
+      }
+
+      // Validation for Randomizer nodes
+      for (const n of nodes) {
+        if (n.type === 'randomizerNode' || n.type === 'randomizer') {
+          const d = n.data as FlowNodeData;
+          const branches = d?.randomizerBranches || [];
+          if (branches.length === 0) {
+            setValidationError(
+              `Randomizer node "${d?.title || 'Randomizer'}" must have at least one variation before publishing.`
+            );
+            setIsSaving(false);
+            return false;
+          }
+          const totalPct = branches.reduce(
+            (sum, b) => sum + (Math.round(Number(b.percentage)) || 0),
+            0
+          );
+          if (totalPct !== 100) {
+            setValidationError(
+              `Randomizer node "${d?.title || 'Randomizer'}" traffic must equal 100% (currently ${totalPct}%).`
+            );
+            setIsSaving(false);
+            return false;
+          }
+        }
+      }
+
+      // Validation for Smart Delay nodes
+      for (const n of nodes) {
+        if (n.type === 'smartDelayNode' || n.type === 'smart_delay') {
+          const d = n.data as FlowNodeData;
+          const cfg = d?.smartDelayConfig;
+          if (cfg?.mode === 'duration') {
+            const amount = Number(cfg.amount ?? (cfg as any).duration?.amount);
+            if (!amount || isNaN(amount) || amount <= 0) {
+              setValidationError(
+                `Smart Delay node "${d?.title || 'Smart Delay'}" must have a duration greater than 0.`
+              );
+              setIsSaving(false);
+              return false;
+            }
+          } else if (cfg?.mode === 'date') {
+            const customFieldId = cfg.customFieldId || (cfg as any).dynamicDate?.customFieldId;
+            if (cfg.dateType === 'dynamic' && !customFieldId) {
+              setValidationError(
+                `Smart Delay node "${d?.title || 'Smart Delay'}" requires a custom date field to be selected.`
+              );
+              setIsSaving(false);
+              return false;
+            }
+            if (cfg.dateType === 'specific' && !cfg.specificDate) {
+              setValidationError(
+                `Smart Delay node "${d?.title || 'Smart Delay'}" requires a specific date to be set.`
+              );
+              setIsSaving(false);
+              return false;
+            }
           }
         }
       }
@@ -1961,6 +2667,24 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           >
             {status === 'active' ? 'Stop Automation' : 'Set Live'}
           </button>
+
+          {/* Delete / Trash Workflow */}
+          <button
+            onClick={async () => {
+              if (window.confirm(`Move "${automation.name}" to Trash?`)) {
+                try {
+                  await api.delete(`/automations/${automation._id}`);
+                  onBack();
+                } catch (err: any) {
+                  alert(err.response?.data?.message || 'Failed to delete automation');
+                }
+              }
+            }}
+            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors"
+            title="Move to Trash"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
@@ -2010,6 +2734,7 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
               setSelectedInstagramNodeId(null);
               setSelectedInstagramButtonId(null);
             }}
+            onDelete={() => handleDeleteNode(selectedInstagramNode.id)}
           />
         )}
 
@@ -2062,6 +2787,59 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           />
         )}
 
+        {/* Left Configuration Sidebar for Condition Node (ManyChat-Inspired) */}
+        {selectedConditionNode && (
+          <ConditionSidebar
+            isOpen={Boolean(selectedConditionNodeId)}
+            nodeId={selectedConditionNode.id}
+            nodeData={selectedConditionNode.data as FlowNodeData}
+            onUpdate={(updatedData) =>
+              handleUpdateConditionNodeData(selectedConditionNode.id, updatedData)
+            }
+            onClose={() => setSelectedConditionNodeId(null)}
+            onDeleteNode={handleDeleteNode}
+            connectedTrueNode={connectedTrueNode}
+            connectedFalseNode={connectedFalseNode}
+            onChooseNextStep={handleChooseNextStepForCondition}
+            onDisconnectBranch={handleDisconnectConditionBranch}
+          />
+        )}
+
+        {/* Left Configuration Sidebar for Randomizer Node (ManyChat-Inspired) */}
+        {selectedRandomizerNode && (
+          <RandomizerSidebar
+            isOpen={Boolean(selectedRandomizerNodeId)}
+            nodeId={selectedRandomizerNode.id}
+            nodeData={selectedRandomizerNode.data as FlowNodeData}
+            onUpdate={(updatedData) =>
+              handleUpdateRandomizerNodeData(selectedRandomizerNode.id, updatedData)
+            }
+            onClose={() => setSelectedRandomizerNodeId(null)}
+            onDeleteNode={handleDeleteNode}
+            connectedVariations={connectedRandomizerVariationsMap}
+            onChooseNextStep={handleChooseNextStepForRandomizer}
+            onDisconnectVariation={handleDisconnectRandomizerVariation}
+            onDeleteVariation={handleDeleteRandomizerVariation}
+          />
+        )}
+
+        {/* Left Configuration Sidebar for Smart Delay Node (ManyChat-Inspired) */}
+        {selectedSmartDelayNode && (
+          <SmartDelaySidebar
+            isOpen={Boolean(selectedSmartDelayNodeId)}
+            nodeId={selectedSmartDelayNode.id}
+            nodeData={selectedSmartDelayNode.data as FlowNodeData}
+            onUpdate={(updatedData) =>
+              handleUpdateSmartDelayNodeData(selectedSmartDelayNode.id, updatedData)
+            }
+            onClose={() => setSelectedSmartDelayNodeId(null)}
+            onDeleteNode={handleDeleteNode}
+            connectedNextNode={connectedSmartDelayNextNode}
+            onChooseNextStep={handleChooseNextStepForSmartDelay}
+            onDisconnectNextStep={handleDisconnectSmartDelayNextStep}
+          />
+        )}
+
         {/* Workflow ReactFlow Canvas Area */}
         <div className="flex-1 relative overflow-hidden">
           <ReactFlow
@@ -2069,6 +2847,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
             edges={edges}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
+            onNodesDelete={(deleted) => {
+              deleted.forEach((n) => handleDeleteNode(n.id));
+            }}
             onConnect={onConnect}
             onNodeClick={onNodeClick}
             onPaneClick={onPaneClick}
@@ -2090,7 +2871,9 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
                 if (n.type === 'triggerNode') return '#F59E0B';
                 if (n.type === 'instagramNode') return '#E1306C';
                 if (n.type === 'actionNode') return '#F59E0B';
-                if (n.type === 'conditionNode') return '#6366F1';
+                if (n.type === 'conditionNode' || n.type === 'condition') return '#00b5b5';
+                if (n.type === 'randomizerNode' || n.type === 'randomizer') return '#8B5CF6';
+                if (n.type === 'smartDelayNode' || n.type === 'smart_delay') return '#ff7052';
                 return '#0090FF';
               }}
               className="!border !border-slate-200 dark:!border-slate-800 !rounded-xl !overflow-hidden !shadow-md"
@@ -2120,18 +2903,26 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
           />
 
           {/* Node Configuration Drawer */}
-          <NodeConfigPanel
-            selectedNode={selectedNode}
-            onClose={() => setSelectedNode(null)}
-            onUpdateNodeData={handleUpdateNodeData}
-            onDeleteNode={handleDeleteNode}
-            onOpenTriggerModal={handleOpenTriggerModal}
-            onOpenTriggerConfig={handleOpenTriggerConfig}
-            onOpenPickAutomation={(nodeId) => {
-              setPickAutomationTargetNodeId(nodeId);
-              setPickAutomationModalOpen(true);
-            }}
-          />
+          {selectedNode &&
+            selectedNode.type !== 'smartDelayNode' &&
+            selectedNode.type !== 'smart_delay' &&
+            selectedNode.type !== 'conditionNode' &&
+            selectedNode.type !== 'condition' &&
+            selectedNode.type !== 'randomizerNode' &&
+            selectedNode.type !== 'randomizer' && (
+              <NodeConfigPanel
+                selectedNode={selectedNode}
+                onClose={() => setSelectedNode(null)}
+                onUpdateNodeData={handleUpdateNodeData}
+                onDeleteNode={handleDeleteNode}
+                onOpenTriggerModal={handleOpenTriggerModal}
+                onOpenTriggerConfig={handleOpenTriggerConfig}
+                onOpenPickAutomation={(nodeId) => {
+                  setPickAutomationTargetNodeId(nodeId);
+                  setPickAutomationModalOpen(true);
+                }}
+              />
+            )}
         </div>
       </div>
 

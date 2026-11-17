@@ -14,7 +14,18 @@ import {
   Pause,
 } from 'lucide-react';
 import { ContentBlock } from '../types';
+import { normalizeMediaUrl } from '../../../lib/utils';
 import { api } from '../../../lib/api';
+
+const extractErrorMessage = (err: any, fallback: string): string => {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err;
+  if (typeof err.response?.data?.message === 'string') return err.response.data.message;
+  if (typeof err.response?.data?.error === 'string') return err.response.data.error;
+  if (typeof err.response?.data?.error?.message === 'string') return err.response.data.error.message;
+  if (typeof err.message === 'string') return err.message;
+  return fallback;
+};
 
 interface InstagramAudioConfigProps {
   block: ContentBlock;
@@ -117,6 +128,7 @@ export const InstagramAudioConfig: React.FC<InstagramAudioConfigProps> = ({
 
           setUploadProgress(70);
           const res = await api.post('/automations/upload-media', {
+            file: base64Data,
             media: base64Data,
             mediaType: 'audio',
             filename: file.name,
@@ -146,8 +158,7 @@ export const InstagramAudioConfig: React.FC<InstagramAudioConfigProps> = ({
             setUploadProgress(100);
           }
         } catch (err: any) {
-          const msg =
-            err.response?.data?.error || err.message || 'Failed to upload audio. Please try again.';
+          const msg = extractErrorMessage(err, 'Failed to upload audio. Please try again.');
           setUploadError(msg);
         } finally {
           setIsUploading(false);
@@ -309,7 +320,7 @@ export const InstagramAudioConfig: React.FC<InstagramAudioConfigProps> = ({
             {/* Hidden audio element */}
             <audio
               ref={audioRef}
-              src={block.mediaUrl}
+              src={normalizeMediaUrl(block.mediaUrl)}
               onTimeUpdate={() => {
                 if (audioRef.current) {
                   setCurrentTime(audioRef.current.currentTime);

@@ -373,6 +373,76 @@ export interface ContentBlock {
   [key: string]: any;
 }
 
+export type ConditionOperatorLogic = 'all' | 'any';
+
+export type ConditionFieldDataType =
+  | 'text'
+  | 'number'
+  | 'boolean'
+  | 'date'
+  | 'enum'
+  | 'tag'
+  | 'dropdown'
+  | 'select'
+  | 'multiselect'
+  | 'multi_select';
+
+export interface ConditionItem {
+  id: string;
+  field: string;
+  name: string;
+  category: 'recommended' | 'general_filters' | 'system_fields' | 'custom_fields' | string;
+  fieldType: 'tag' | 'email' | 'follows_your_account' | 'system' | 'instagram' | 'custom' | 'general' | string;
+  dataType?: ConditionFieldDataType;
+  customFieldType?: 'text' | 'number' | 'boolean' | 'date' | 'datetime' | 'dropdown' | 'select' | 'multiselect' | 'multi_select' | string;
+  customFieldId?: string;
+  customFieldKey?: string;
+  options?: string[];
+  description?: string;
+  operator?: string;
+  value?: any;
+  caseSensitive?: boolean;
+  dateType?: 'specific_date' | 'relative';
+  timeAmount?: number;
+  timeUnit?: 'hours' | 'days' | 'minutes';
+  tagId?: string;
+  tagName?: string;
+}
+
+export interface RandomizerVariation {
+  id: string;
+  label: string;
+  percentage: number;
+  nextNodeId?: string;
+  color?: string;
+}
+
+export type SmartDelayMode = 'duration' | 'date';
+export type SmartDelayUnit = 'seconds' | 'minutes' | 'hours' | 'days';
+export type SmartDelayDateType = 'dynamic' | 'specific';
+export type SmartDelayShiftUnit = 'minutes' | 'hours' | 'days' | 'weeks';
+
+export interface SmartDelayConfig {
+  mode: SmartDelayMode;
+  // Duration mode
+  amount: number;
+  unit: SmartDelayUnit;
+  specificHoursEnabled: boolean;
+  startTime: string; // e.g. "08:00"
+  endTime: string;   // e.g. "22:00"
+  days: string[];    // e.g. ["any_day"] or ["weekdays"] or ["monday", "tuesday", ...]
+  timezone?: string;
+  // Date mode
+  dateType: SmartDelayDateType;
+  customFieldId?: string;
+  customFieldName?: string;
+  customFieldKey?: string;
+  shiftEnabled: boolean;
+  shiftValue: number;
+  shiftUnit: SmartDelayShiftUnit;
+  specificDate?: string;
+}
+
 export interface FlowNodeData {
   title?: string;
   subtitle?: string;
@@ -399,11 +469,28 @@ export interface FlowNodeData {
   mediaUrl?: string;
   buttons?: MessageButton[];
   actions?: Array<{ type: string; value: string }>;
-  conditions?: Array<{ field: string; operator: string; value: string }>;
-  randomizerBranches?: Array<{ id: string; label: string; percentage: number }>;
-  delayConfig?: { amount: number; unit: 'minutes' | 'hours' | 'days' };
+  operator?: ConditionOperatorLogic;
+  conditionOperator?: ConditionOperatorLogic;
+  conditions?: ConditionItem[] | Array<{ field: string; operator: string; value: string;[key: string]: any }>;
+  randomEveryTime?: boolean;
+  randomizerBranches?: RandomizerVariation[];
+  onOpenRandomizerConfig?: (nodeId: string) => void;
+  smartDelayConfig?: SmartDelayConfig;
+  onOpenSmartDelayConfig?: (nodeId: string) => void;
+  delayConfig?: { amount: number; unit: 'seconds' | 'minutes' | 'hours' | 'days' };
   commentText?: string;
   channel?: 'instagram' | 'whatsapp' | 'messenger';
+  // WhatsApp Template Properties
+  templateId?: string;
+  templateName?: string;
+  phone?: string;
+  bodyParams?: string[];
+  headerParam?: {
+    type: 'none' | 'image' | 'video' | 'document' | 'text';
+    url: string;
+    fileName?: string;
+    mediaUrl?: string;
+  };
   linkedAutomationId?: string;
   linkedAutomationName?: string;
   selectedAutomationId?: string;
@@ -414,6 +501,11 @@ export interface FlowNodeData {
   onOpenPickAutomation?: (nodeId: string) => void;
   onOpenActionsConfig?: (nodeId: string) => void;
   onOpenPerformActionsModal?: (nodeId: string) => void;
+  onOpenConditionConfig?: (nodeId: string) => void;
+  onChooseNextStep?: (nodeId: string, branch: 'true' | 'false') => void;
+  onDisconnectBranch?: (nodeId: string, branch: 'true' | 'false') => void;
+  connectedTrueNode?: { id: string; title: string };
+  connectedFalseNode?: { id: string; title: string };
   onDuplicateNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
   [key: string]: any;
@@ -446,20 +538,20 @@ export interface SetBotFieldConfig {
 export interface NodeActionItem {
   id: string;
   type:
-    | 'set_bot_field'
-    | 'add_tag'
-    | 'remove_tag'
-    | 'set_user_field'
-    | 'clear_user_field'
-    | 'delete_contact'
-    | 'make_external_request'
-    | 'log_conversion_event'
-    | 'pause_all_automations'
-    | 'mark_conversation_open'
-    | 'mark_conversation_closed'
-    | 'assign_conversation'
-    | 'notify_assignees'
-    | string;
+  | 'set_bot_field'
+  | 'add_tag'
+  | 'remove_tag'
+  | 'set_user_field'
+  | 'clear_user_field'
+  | 'delete_contact'
+  | 'make_external_request'
+  | 'log_conversion_event'
+  | 'pause_all_automations'
+  | 'mark_conversation_open'
+  | 'mark_conversation_closed'
+  | 'assign_conversation'
+  | 'notify_assignees'
+  | string;
   config: Record<string, any>;
   value?: any;
 }
@@ -481,4 +573,87 @@ export interface CustomUserField {
   description?: string;
   defaultValue?: any;
 }
+
+// Basic Automations Types
+export type BasicAutomationType =
+  | 'default_reply'
+  | 'new_followers'
+  | 'conversation_starters'
+  | 'story_mention'
+  | 'main_menu';
+
+export type BasicAutomationStatus = 'active' | 'paused' | 'draft' | 'unavailable' | 'error';
+
+export interface ConversationStarterQuestion {
+  id: string;
+  question: string;
+  replyMode: 'message' | 'automation';
+  replyText?: string;
+  attachments?: Array<{ type: string; url: string; title?: string }>;
+  automationId?: string;
+  clicks: number;
+}
+
+export interface MainMenuItem {
+  id: string;
+  title: string;
+  type: 'message' | 'automation' | 'web_url';
+  replyText?: string;
+  automationId?: string;
+  webUrl?: string;
+  clicks?: number;
+}
+
+export interface BasicAutomationConfig {
+  replyMode?: 'message' | 'automation';
+  messageText?: string;
+  thankYouText?: string;
+  attachments?: Array<{ type: string; url: string; title?: string }>;
+  quickReplies?: string[];
+  automationId?: string;
+
+  welcomeMessageText?: string;
+  isMetaApiSupported?: boolean;
+  metaApiNotice?: string;
+
+  questions?: ConversationStarterQuestion[];
+  menuTitle?: string;
+  menuItems?: MainMenuItem[];
+}
+
+export interface BasicAutomation {
+  _id: string;
+  workspaceId: string;
+  userId: string;
+  instagramAccountId?: string;
+  type: BasicAutomationType;
+  name: string;
+  status: BasicAutomationStatus;
+  enabled: boolean;
+  configuration: BasicAutomationConfig;
+  workflowId?: string;
+  stats: {
+    runs: number;
+    clicks: number;
+    lastExecutedAt?: string;
+  };
+  publishedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PickAutomationItem {
+  id: string;
+  name: string;
+  status: string;
+  triggerType: string;
+  runs: number;
+  ctr: number;
+  updatedAt: string;
+  nodesCount: number;
+  firstMessagePreview?: string;
+  isCompatible: boolean;
+  compatibilityNote?: string;
+}
+
 

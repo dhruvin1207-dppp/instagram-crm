@@ -23,4 +23,7 @@ export * from './Tag.js';
 export * from './AutomationPause.js';
 export * from './DynamicRequestLog.js';
 export * from './GoogleAccount.js';
+export * from './ApiKey.js';
+export * from './BasicAutomation.js';
+export * from './Sequence.js';
 

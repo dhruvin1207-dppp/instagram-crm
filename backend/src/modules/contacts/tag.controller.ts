@@ -6,8 +6,9 @@ export class TagController {
   async getTags(req: Request, res: Response, next: NextFunction) {
     try {
       const workspaceId = req.workspace!._id.toString();
+      const userId = req.user!._id.toString();
       const instagramAccountId = req.query.instagramAccountId as string | undefined;
-      const tags = await tagService.getTags(workspaceId, instagramAccountId);
+      const tags = await tagService.getTags(workspaceId, userId, instagramAccountId);
       return sendSuccess(res, tags);
     } catch (error) {
       next(error);
@@ -28,7 +29,8 @@ export class TagController {
   async deleteTag(req: Request, res: Response, next: NextFunction) {
     try {
       const workspaceId = req.workspace!._id.toString();
-      await tagService.deleteTag(workspaceId, req.params.id);
+      const userId = req.user!._id.toString();
+      await tagService.deleteTag(workspaceId, req.params.id, userId);
       return sendSuccess(res, { deleted: true }, 'Tag deleted successfully');
     } catch (error) {
       next(error);
@@ -37,4 +39,3 @@ export class TagController {
 }
 
 export const tagController = new TagController();
-

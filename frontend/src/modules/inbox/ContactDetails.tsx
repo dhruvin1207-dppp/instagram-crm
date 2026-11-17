@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   User,
   Tag,
@@ -17,11 +17,15 @@ import {
   Check,
   ImageIcon,
   Sparkles,
+  Trash2,
+  Eraser,
+  AlertCircle,
 } from 'lucide-react';
 import { Conversation, Contact } from '../../types';
 import { Avatar } from '../../components/ui/Avatar';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+import { Modal } from '../../components/ui/Modal';
 import { api } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 
@@ -29,12 +33,16 @@ export interface ContactDetailsProps {
   conversation: Conversation;
   onUpdate: (updated: Conversation) => void;
   onClose?: () => void;
+  onDeleteConversation?: (conversationId: string) => void;
+  onClearMessages?: (conversationId: string) => void;
 }
 
 export const ContactDetails: React.FC<ContactDetailsProps> = ({
   conversation,
   onUpdate,
   onClose,
+  onDeleteConversation,
+  onClearMessages,
 }) => {
   const contact = conversation.contactId;
 
@@ -44,6 +52,17 @@ export const ContactDetails: React.FC<ContactDetailsProps> = ({
   const [notes, setNotes] = useState(contact?.notes || []);
   const [isAddingNote, setIsAddingNote] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTags(conversation.contactId?.tags || []);
+    setNotes(conversation.contactId?.notes || []);
+  }, [conversation.contactId?._id, conversation.contactId?.tags, conversation.contactId?.notes]);
 
   const [isEditingPhoto, setIsEditingPhoto] = useState(false);
   const [photoUrlInput, setPhotoUrlInput] = useState('');
@@ -154,6 +173,45 @@ export const ContactDetails: React.FC<ContactDetailsProps> = ({
       console.error('Failed to update status:', err);
     } finally {
       setIsUpdatingStatus(false);
+    }
+  };
+
+  const handleClearChat = async () => {
+    try {
+      setIsClearing(true);
+      setActionError(null);
+      await api.delete(`/conversations/${conversation._id}/messages`);
+      setShowClearConfirm(false);
+      onUpdate({
+        ...conversation,
+        lastMessagePreview: '',
+        unreadCount: 0,
+      });
+      if (onClearMessages) {
+        onClearMessages(conversation._id);
+      }
+    } catch (err: any) {
+      console.error('Failed to clear chat:', err);
+      setActionError(err.response?.data?.message || 'Failed to clear chat messages');
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
+  const handleDeleteChat = async () => {
+    try {
+      setIsDeleting(true);
+      setActionError(null);
+      await api.delete(`/conversations/${conversation._id}`);
+      setShowDeleteConfirm(false);
+      if (onDeleteConversation) {
+        onDeleteConversation(conversation._id);
+      }
+    } catch (err: any) {
+      console.error('Failed to delete conversation:', err);
+      setActionError(err.response?.data?.message || 'Failed to delete conversation');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -436,7 +494,145 @@ export const ContactDetails: React.FC<ContactDetailsProps> = ({
             )}
           </div>
         </div>
+
+        {/* Chat Management Actions */}
+        <div className="pt-4 border-t border-charcoal-200/80 dark:border-slate-800 space-y-3">
+          <h4 className="text-[11px] font-bold text-charcoal-400 dark:text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+            <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+            Chat Management
+          </h4>
+
+          <div className="space-y-2">
+            {/* Clear Chat Option */}
+            <button
+              type="button"
+              onClick={() => {
+                setActionError(null);
+                setShowClearConfirm(true);
+              }}
+              className="w-full py-2.5 px-3 rounded-xl border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-950/30 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <Eraser className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <span>Clear User Chat</span>
+              </div>
+              <span className="text-[10.5px] text-amber-600/80 dark:text-amber-400/80 font-normal">
+                Wipe messages
+              </span>
+            </button>
+
+            {/* Delete Chat Option */}
+            <button
+              type="button"
+              onClick={() => {
+                setActionError(null);
+                setShowDeleteConfirm(true);
+              }}
+              className="w-full py-2.5 px-3 rounded-xl border border-rose-200/80 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/20 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                <span>Delete Chat</span>
+              </div>
+              <span className="text-[10.5px] text-rose-600/80 dark:text-rose-400/80 font-normal">
+                Remove thread
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
+
+      {/* Clear Chat Confirmation Modal */}
+      <Modal
+        isOpen={showClearConfirm}
+        onClose={() => {
+          if (!isClearing) setShowClearConfirm(false);
+        }}
+        title="Clear Chat History"
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/40 text-amber-800 dark:text-amber-200 text-xs flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Clear all messages with @{contact?.username || 'this user'}?</p>
+              <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                All message bubbles and attachments will be deleted from your CRM. The conversation thread and contact details will remain so you can still chat in the future.
+              </p>
+            </div>
+          </div>
+
+          {actionError && (
+            <p className="text-xs text-rose-600 dark:text-rose-400">{actionError}</p>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isClearing}
+              onClick={() => setShowClearConfirm(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              isLoading={isClearing}
+              onClick={handleClearChat}
+              leftIcon={<Eraser className="w-3.5 h-3.5" />}
+            >
+              Clear Messages
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Delete Chat Confirmation Modal */}
+      <Modal
+        isOpen={showDeleteConfirm}
+        onClose={() => {
+          if (!isDeleting) setShowDeleteConfirm(false);
+        }}
+        title="Delete Conversation"
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/40 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2.5">
+            <Trash2 className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Delete entire conversation for @{contact?.username || 'this user'}?</p>
+              <p className="mt-1 text-[11px] text-rose-700 dark:text-rose-300">
+                This will permanently delete the conversation thread and all associated messages from your inbox. This action cannot be undone.
+              </p>
+            </div>
+          </div>
+
+          {actionError && (
+            <p className="text-xs text-rose-600 dark:text-rose-400">{actionError}</p>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isDeleting}
+              onClick={() => setShowDeleteConfirm(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              isLoading={isDeleting}
+              onClick={handleDeleteChat}
+              leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+            >
+              Delete Conversation
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   </div>
 );

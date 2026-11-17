@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import {
   Send,
   Image as ImageIcon,
@@ -8,6 +8,7 @@ import {
   Clock,
   Sparkles,
   Info,
+  LayoutTemplate,
 } from 'lucide-react';
 import { Conversation, Message } from '../../types';
 import { Avatar } from '../../components/ui/Avatar';
@@ -26,21 +27,22 @@ export interface MessageThreadProps {
 
 // Ensure each message object has a guaranteed valid string _id and consistent fields
 const normalizeMessage = (raw: any, fallbackIndex?: number): Message => {
+  const doc = raw?._doc || raw;
   const resolvedId =
-    raw?._id ||
-    raw?.id ||
-    raw?.instagramMessageId ||
+    doc?._id ||
+    doc?.id ||
+    doc?.instagramMessageId ||
     `msg_${Date.now()}_${fallbackIndex ?? Math.random().toString(36).substring(2, 9)}`;
 
   return {
-    ...raw,
+    ...doc,
     _id: String(resolvedId),
-    conversationId: String(raw?.conversationId || raw?.conversation?._id || ''),
-    text: raw?.text ?? '',
-    senderType: raw?.senderType || 'contact',
-    deliveryStatus: raw?.deliveryStatus || 'sent',
-    sentAt: raw?.sentAt || new Date().toISOString(),
-    attachments: Array.isArray(raw?.attachments) ? raw.attachments : [],
+    conversationId: String(doc?.conversationId || doc?.conversation?._id || ''),
+    text: doc?.text ?? '',
+    senderType: doc?.senderType || (raw?.senderType ? raw.senderType : 'contact'),
+    deliveryStatus: doc?.deliveryStatus || 'sent',
+    sentAt: doc?.sentAt || new Date().toISOString(),
+    attachments: Array.isArray(doc?.attachments) ? doc.attachments : [],
   };
 };
 
@@ -56,7 +58,15 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
+  const [page, setPage] = useState(1);
+  const [hasMoreOlder, setHasMoreOlder] = useState(false);
+  const [totalMessages, setTotalMessages] = useState(0);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const isPrependingRef = useRef(false);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const isInitialLoadRef = useRef(true);
 
   const contact = conversation.contactId;
 
@@ -66,8 +76,17 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
     : null;
   const isWindowActive = replyWindowExpires ? replyWindowExpires > Date.now() : true;
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const scrollToBottom = (smooth = false) => {
+    const el = messagesContainerRef.current;
+    if (el) {
+      if (smooth) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+    } else if (messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
+    }
   };
 
   // Helper to deduplicate messages by ID and content signature
@@ -102,12 +121,16 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
   const fetchMessages = async () => {
     try {
       setIsLoading(true);
-      const res = await api.get(`/conversations/${conversation._id}/messages`);
+      const res = await api.get(`/conversations/${conversation._id}/messages?page=1&limit=50`);
       const rawList: any[] = res.data?.data || [];
+      const meta = res.data?.meta;
       const normalizedList = Array.isArray(rawList)
         ? rawList.map((m, idx) => normalizeMessage(m, idx))
         : [];
       setMessages(deduplicateMessages(normalizedList));
+      setPage(1);
+      setHasMoreOlder(Boolean(meta?.hasMore));
+      setTotalMessages(meta?.total || 0);
     } catch (err: any) {
       console.error('Failed to load messages:', err);
     } finally {
@@ -115,7 +138,39 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
     }
   };
 
+  // Load older messages when user requests them
+  const loadEarlierMessages = async () => {
+    if (isLoadingOlder || !hasMoreOlder) return;
+    try {
+      setIsLoadingOlder(true);
+      isPrependingRef.current = true;
+      const nextPage = page + 1;
+      const res = await api.get(
+        `/conversations/${conversation._id}/messages?page=${nextPage}&limit=50`
+      );
+      const rawList: any[] = res.data?.data || [];
+      const meta = res.data?.meta;
+      const normalizedList = Array.isArray(rawList)
+        ? rawList.map((m, idx) => normalizeMessage(m, idx))
+        : [];
+
+      setMessages((prev) => deduplicateMessages([...normalizedList, ...prev]));
+      setPage(nextPage);
+      setHasMoreOlder(Boolean(meta?.hasMore));
+      setTotalMessages(meta?.total || 0);
+    } catch (err: any) {
+      console.error('Failed to load earlier messages:', err);
+      isPrependingRef.current = false;
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  };
+
   useEffect(() => {
+    isInitialLoadRef.current = true;
+    setPage(1);
+    setHasMoreOlder(false);
+    setTotalMessages(0);
     fetchMessages();
     joinConversationRoom(conversation._id);
 
@@ -123,6 +178,12 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
     const handleNewMessage = (rawMsg: any) => {
       if (!rawMsg) return;
       const newMsg = normalizeMessage(rawMsg);
+
+      // Discard blank ghost messages with no text and no attachments
+      if (!newMsg.text?.trim() && (!newMsg.attachments || newMsg.attachments.length === 0)) {
+        return;
+      }
+
       const targetConvId = String(conversation._id || (conversation as any).id || '');
       const incomingConvId = String(newMsg.conversationId || '');
 
@@ -167,7 +228,7 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
         if (isDuplicate) return prev;
         return deduplicateMessages([...prev, newMsg]);
       });
-      scrollToBottom();
+      scrollToBottom(true);
     };
 
     socket.on('message:new', handleNewMessage);
@@ -185,9 +246,21 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
 
     socket.on('message:read', handleMessageRead);
 
+    const handleMessagesCleared = (data: { conversationId: string }) => {
+      const convId = String(conversation._id || (conversation as any).id || '');
+      if (!data?.conversationId || String(data.conversationId) === convId) {
+        setMessages([]);
+        setTotalMessages(0);
+        setHasMoreOlder(false);
+      }
+    };
+
+    socket.on('conversation:messages-cleared', handleMessagesCleared);
+
     return () => {
       socket.off('message:new', handleNewMessage);
       socket.off('message:read', handleMessageRead);
+      socket.off('conversation:messages-cleared', handleMessagesCleared);
       leaveConversationRoom(conversation._id);
     };
   }, [conversation._id]);
@@ -234,9 +307,26 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
     return () => clearInterval(intervalId);
   }, [conversation._id, messages]);
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+  useLayoutEffect(() => {
+    if (isPrependingRef.current) {
+      isPrependingRef.current = false;
+      return;
+    }
+
+    if (isInitialLoadRef.current) {
+      if (!isLoading && messages.length > 0) {
+        // Instantly position directly at the bottom without any animated sliding or jumping
+        scrollToBottom(false);
+        requestAnimationFrame(() => {
+          scrollToBottom(false);
+        });
+        isInitialLoadRef.current = false;
+      }
+    } else {
+      // Smooth scroll for subsequent sent or incoming live messages
+      scrollToBottom(true);
+    }
+  }, [messages, isLoading]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -268,7 +358,7 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
     };
 
     setMessages((prev) => [...prev, optimisticMessage]);
-    scrollToBottom();
+    scrollToBottom(true);
 
     try {
       const res = await api.post(`/conversations/${conversation._id}/messages`, {
@@ -396,7 +486,7 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
       )}
 
       {/* Message Chat Bubbles */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-4">
+      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto p-5 space-y-4">
         {isLoading ? (
           <div className="space-y-4 py-8">
             <div className="flex gap-2 max-w-sm">
@@ -412,7 +502,38 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
             No messages in this conversation thread yet.
           </div>
         ) : (
-          messages.map((msg, idx) => {
+          <>
+            {hasMoreOlder && (
+              <div className="flex justify-center pb-2">
+                <button
+                  type="button"
+                  onClick={loadEarlierMessages}
+                  disabled={isLoadingOlder}
+                  className="px-3.5 py-1.5 rounded-full text-xs font-medium text-charcoal-700 dark:text-slate-300 bg-charcoal-100 dark:bg-slate-800 hover:bg-charcoal-200 dark:hover:bg-slate-700 border border-charcoal-200/80 dark:border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-xs"
+                >
+                  {isLoadingOlder ? (
+                    <>
+                      <Clock className="w-3.5 h-3.5 animate-spin text-brand-pink" />
+                      <span>Loading earlier messages...</span>
+                    </>
+                  ) : (
+                    <span>
+                      Load earlier messages
+                      {totalMessages > messages.length
+                        ? ` (${totalMessages - messages.length} older)`
+                        : ''}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+            {messages.map((msg, idx) => {
+            const hasText = Boolean(msg.text && msg.text.trim());
+            const hasAttachments = Boolean(msg.attachments && msg.attachments.length > 0);
+            if (!hasText && !hasAttachments) {
+              return null;
+            }
+
             const isUser = msg.senderType === 'user';
             const msgKey =
               msg._id ||
@@ -444,22 +565,44 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
                           key={att.url ? `${att.url}-${attIdx}` : `att-${msgKey}-${attIdx}`}
                           className="rounded-xl overflow-hidden border border-black/10"
                         >
-                          {att.type === 'image' ? (
+                          {att.type === 'image' && att.url ? (
                             <img
                               src={att.url}
                               alt="Instagram attachment"
                               className="max-h-48 w-full object-cover"
                             />
-                          ) : (
+                          ) : att.type === 'template' ? (
+                            <div className="p-3 bg-charcoal-50 dark:bg-slate-700/60 rounded-xl space-y-1.5 text-left">
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-brand-pink">
+                                <LayoutTemplate className="w-3.5 h-3.5" />
+                                <span>{att.title || 'Interactive Template'}</span>
+                              </div>
+                              {att.payload?.generic?.elements?.[0]?.subtitle && (
+                                <p className="text-[11px] text-charcoal-500 dark:text-slate-300">
+                                  {att.payload.generic.elements[0].subtitle}
+                                </p>
+                              )}
+                              {att.url ? (
+                                <a
+                                  href={att.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-xs text-brand-pink underline inline-block pt-1"
+                                >
+                                  Open Link
+                                </a>
+                              ) : null}
+                            </div>
+                          ) : att.url ? (
                             <a
                               href={att.url}
                               target="_blank"
                               rel="noreferrer"
                               className="text-xs underline block p-2"
                             >
-                              View Attachment
+                              {att.title || 'View Attachment'}
                             </a>
-                          )}
+                          ) : null}
                         </div>
                       ))}
                     </div>
@@ -531,7 +674,8 @@ export const MessageThread: React.FC<MessageThreadProps> = ({
                 )}
               </div>
             );
-          })
+          })}
+        </>
         )}
         <div ref={messagesEndRef} />
       </div>

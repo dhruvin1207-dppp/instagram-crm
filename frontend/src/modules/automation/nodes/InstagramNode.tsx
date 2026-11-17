@@ -17,9 +17,12 @@ import {
   MessageSquare,
   Zap,
   Play,
+  Copy,
+  Trash2,
 } from 'lucide-react';
 import { FlowNodeData, ContentBlock, ContentBlockType } from '../types';
 import { ContentBlockMenu } from '../components/ContentBlockMenu';
+import { normalizeMediaUrl } from '../../../lib/utils';
 
 export const InstagramNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as FlowNodeData;
@@ -75,6 +78,20 @@ export const InstagramNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const handleNodeClick = () => {
     if (typeof nodeData.onOpenNodeConfig === 'function') {
       nodeData.onOpenNodeConfig(id);
+    }
+  };
+
+  const handleDuplicate = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (typeof nodeData.onDuplicateNode === 'function') {
+      nodeData.onDuplicateNode(id);
+    }
+  };
+
+  const handleDelete = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (typeof nodeData.onDeleteNode === 'function') {
+      nodeData.onDeleteNode(id);
     }
   };
 
@@ -228,7 +245,7 @@ export const InstagramNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             {cardImageUrl ? (
               <div className="w-full h-36 bg-slate-100 dark:bg-slate-700 relative overflow-hidden">
                 <img
-                  src={cardImageUrl}
+                  src={normalizeMediaUrl(cardImageUrl)}
                   alt={cardTitle || 'Image preview'}
                   className="w-full h-full object-cover"
                 />
@@ -574,12 +591,42 @@ export const InstagramNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     <div
       ref={nodeRef}
       onClick={handleNodeClick}
-      className={`relative w-72 rounded-2xl bg-white dark:bg-slate-900 shadow-md border transition-all cursor-pointer ${
+      className={`relative w-72 rounded-2xl bg-white dark:bg-slate-900 shadow-md border transition-all cursor-pointer select-none group ${
         selected
           ? 'border-[#00D084] ring-2 ring-emerald-500/20 shadow-lg'
           : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
       }`}
     >
+      {/* Floating Action Controls on Top (Duplicate & Delete) */}
+      <div
+        className={`absolute -top-9 right-2 flex items-center gap-1 bg-white dark:bg-slate-800 rounded-lg shadow-md border border-slate-200 dark:border-slate-700 px-1 py-0.5 z-20 transition-opacity ${
+          selected
+            ? 'opacity-100'
+            : 'opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto'
+        }`}
+      >
+        {typeof nodeData.onDuplicateNode === 'function' && (
+          <button
+            type="button"
+            onClick={handleDuplicate}
+            title="Duplicate Node"
+            className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 rounded transition-colors"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {typeof nodeData.onDeleteNode === 'function' && (
+          <button
+            type="button"
+            onClick={handleDelete}
+            title="Delete Node"
+            className="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
       {/* Target input handle on left */}
       <Handle
         type="target"
@@ -604,16 +651,30 @@ export const InstagramNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           </div>
         </div>
 
-        {/* The Blue (+) Button on the right side of the node */}
-        <button
-          ref={plusBtnRef}
-          type="button"
-          onClick={handlePlusClick}
-          title="Add content block"
-          className="w-6 h-6 rounded-full bg-[#0084FF] hover:bg-[#0073E6] active:bg-[#0066CC] text-white flex items-center justify-center shadow-xs transition-transform hover:scale-110 active:scale-95 shrink-0"
-        >
-          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-        </button>
+        {/* Actions on the right side of header: Delete & Add content block */}
+        <div className="flex items-center gap-1 shrink-0">
+          {typeof nodeData.onDeleteNode === 'function' && (
+            <button
+              type="button"
+              onClick={handleDelete}
+              title="Delete node"
+              className="w-6 h-6 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {/* The Blue (+) Button on the right side of the node */}
+          <button
+            ref={plusBtnRef}
+            type="button"
+            onClick={handlePlusClick}
+            title="Add content block"
+            className="w-6 h-6 rounded-full bg-[#0084FF] hover:bg-[#0073E6] active:bg-[#0066CC] text-white flex items-center justify-center shadow-xs transition-transform hover:scale-110 active:scale-95 shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+          </button>
+        </div>
       </div>
 
       {/* Content Blocks List Body */}

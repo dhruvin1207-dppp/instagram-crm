@@ -2,14 +2,26 @@ import mongoose, { Schema, Document, Model } from 'mongoose';
 
 export type MessageSenderType = 'contact' | 'user' | 'system';
 export type MessageDeliveryStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
-export type MessageContentType = 'text' | 'image' | 'video' | 'audio' | 'story_mention' | 'story_share' | 'file';
+export type MessageContentType =
+  | 'text'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'story_mention'
+  | 'story_share'
+  | 'file'
+  | 'template'
+  | 'interactive'
+  | 'share'
+  | string;
 
 export interface IMessageAttachment {
-  type: 'image' | 'video' | 'audio' | 'file' | 'share';
-  url: string;
+  type: string;
+  url?: string;
   previewUrl?: string;
   mimeType?: string;
   title?: string;
+  payload?: any;
 }
 
 export interface IMessage extends Document {
@@ -33,11 +45,12 @@ export interface IMessage extends Document {
 
 const AttachmentSchema = new Schema<IMessageAttachment>(
   {
-    type: { type: String, enum: ['image', 'video', 'audio', 'file', 'share'], required: true },
-    url: { type: String, required: true },
+    type: { type: String, default: 'file' },
+    url: { type: String, required: false, default: '' },
     previewUrl: { type: String },
     mimeType: { type: String },
     title: { type: String },
+    payload: { type: Schema.Types.Mixed },
   },
   { _id: false }
 );
@@ -53,8 +66,8 @@ const MessageSchema = new Schema<IMessage>(
     instagramMessageId: { type: String, trim: true },
     messageType: {
       type: String,
-      enum: ['text', 'image', 'video', 'audio', 'story_mention', 'story_share', 'file'],
       default: 'text',
+      index: true,
     },
     text: { type: String, trim: true },
     attachments: [AttachmentSchema],

@@ -9,6 +9,7 @@ router.use(authenticate);
 router.use(requireWorkspace);
 
 router.get('/export/csv', contactController.exportCsv);
+router.get('/stats/messaging-window', contactController.getMessagingWindowStats);
 router.get('/', contactController.getContacts);
 router.get('/:id', contactController.getById);
 router.patch('/:id', contactController.update);

@@ -19,6 +19,17 @@ import {
 } from 'lucide-react';
 import { ContentBlock, ImageCardItem, MessageButton } from '../types';
 import { api } from '../../../lib/api';
+import { normalizeMediaUrl } from '../../../lib/utils';
+
+const extractErrorMessage = (err: any, fallback: string): string => {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err;
+  if (typeof err.response?.data?.message === 'string') return err.response.data.message;
+  if (typeof err.response?.data?.error === 'string') return err.response.data.error;
+  if (typeof err.response?.data?.error?.message === 'string') return err.response.data.error.message;
+  if (typeof err.message === 'string') return err.message;
+  return fallback;
+};
 
 interface InstagramImageCardConfigProps {
   block: ContentBlock;
@@ -223,7 +234,7 @@ export const InstagramImageCardConfig: React.FC<InstagramImageCardConfigProps> =
             });
           }
         } catch (err: any) {
-          const msg = err.response?.data?.error || err.message || 'Image upload failed';
+          const msg = extractErrorMessage(err, 'Image upload failed');
           setUploadError(msg);
         } finally {
           setIsUploading(false);
@@ -365,9 +376,10 @@ export const InstagramImageCardConfig: React.FC<InstagramImageCardConfigProps> =
             /* Uploaded Image Preview */
             <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 group/img aspect-16/10">
               <img
-                src={currentCard.imageUrl}
+                src={normalizeMediaUrl(currentCard.imageUrl)}
                 alt={currentCard.title || 'Card Image'}
                 className="w-full h-full object-cover"
+                onLoad={() => setUploadError(null)}
                 onError={() => {
                   setUploadError('Failed to load image preview. Please check image URL.');
                 }}

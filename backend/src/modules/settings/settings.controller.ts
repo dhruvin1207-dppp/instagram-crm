@@ -44,6 +44,74 @@ export class SettingsController {
       next(error);
     }
   }
+
+  async getApiKeys(req: Request, res: Response, next: NextFunction) {
+    try {
+      const keys = await settingsService.getApiKeys(req.workspace!._id.toString());
+      return sendSuccess(res, keys, 'API keys retrieved successfully');
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async createApiKey(req: Request, res: Response, next: NextFunction) {
+    try {
+      const apiKey = await settingsService.createApiKey(
+        req.workspace!._id.toString(),
+        req.user?._id?.toString(),
+        req.body?.name
+      );
+      return sendSuccess(res, apiKey, 'API key created successfully', 201);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async deleteApiKey(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await settingsService.deleteApiKey(
+        req.workspace!._id.toString(),
+        req.params.id
+      );
+      return sendSuccess(res, result, 'API key revoked successfully');
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async regenerateApiKey(req: Request, res: Response, next: NextFunction) {
+    try {
+      const apiKey = await settingsService.regenerateApiKey(
+        req.workspace!._id.toString(),
+        req.params.id
+      );
+      return sendSuccess(res, apiKey, 'API key regenerated successfully');
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getWhatsAppConfig(req: Request, res: Response, next: NextFunction) {
+    try {
+      const config = await settingsService.getWhatsAppConfig(req.workspace!._id.toString());
+      return sendSuccess(res, config, 'WhatsApp configuration retrieved');
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async updateWhatsAppConfig(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { whatsappApiKey } = req.body;
+      const config = await settingsService.updateWhatsAppConfig(
+        req.workspace!._id.toString(),
+        whatsappApiKey
+      );
+      return sendSuccess(res, config, 'WhatsApp configuration saved successfully');
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const settingsController = new SettingsController();

@@ -10,6 +10,7 @@ export interface IWorkspace extends Document {
     notificationsEnabled: boolean;
     autoAssignConversations: boolean;
     defaultReplyWindowHours: number;
+    whatsappApiKey?: string;
     googleOAuth?: {
       clientId?: string;
       encryptedClientSecret?: string;
@@ -30,6 +31,7 @@ const WorkspaceSchema = new Schema<IWorkspace>(
       notificationsEnabled: { type: Boolean, default: true },
       autoAssignConversations: { type: Boolean, default: false },
       defaultReplyWindowHours: { type: Number, default: 24 },
+      whatsappApiKey: { type: String, default: '' },
       googleOAuth: {
         clientId: { type: String, default: '' },
         encryptedClientSecret: { type: String, default: '' },

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import axios from 'axios';
 import mongoose from 'mongoose';
 import { env } from '../../config/env.js';
@@ -15,11 +16,15 @@ import { Tag } from '../../models/Tag.js';
 import { Notification } from '../../models/Notification.js';
 import { WorkspaceMember } from '../../models/WorkspaceMember.js';
 import { User } from '../../models/User.js';
+import { Workspace } from '../../models/Workspace.js';
+import { whatsAppTemplateService } from './whatsapp-template.service.js';
 import { customFieldService } from '../custom-fields/custom-field.service.js';
 import { contactService } from '../contacts/contact.service.js';
 import { MetaApiService } from '../../services/meta-api.service.js';
 import { dynamicRequestService } from '../../services/dynamic-request.service.js';
+import { redisService } from '../../services/redis.service.js';
 import { delaySchedulerService } from '../../services/delay-scheduler.service.js';
+import { resolvePublicMediaUrl } from '../../utils/public-url.js';
 import { mediaStorageService } from '../../services/media-storage.service.js';
 import { decrypt } from '../../utils/crypto.js';
 import { socketService } from '../../config/socket.js';
@@ -144,6 +149,117 @@ export function parseAndValidateUrl(inputStr: string): { isValid: boolean; norma
   }
 }
 
+export function getDatePartsInTimezone(date: Date, timeZone: string) {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      weekday: 'long',
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(date);
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+      map[p.type] = p.value;
+    }
+    return {
+      year: parseInt(map.year, 10),
+      month: parseInt(map.month, 10),
+      day: parseInt(map.day, 10),
+      hour: parseInt(map.hour === '24' ? '0' : map.hour, 10),
+      minute: parseInt(map.minute, 10),
+      second: parseInt(map.second, 10),
+      weekday: (map.weekday || '').toLowerCase(),
+    };
+  } catch {
+    return {
+      year: date.getUTCFullYear(),
+      month: date.getUTCMonth() + 1,
+      day: date.getUTCDate(),
+      hour: date.getUTCHours(),
+      minute: date.getUTCMinutes(),
+      second: date.getUTCSeconds(),
+      weekday: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'][
+        date.getUTCDay()
+      ],
+    };
+  }
+}
+
+export function checkDayAllowed(weekday: string, allowedDays: string | string[]): boolean {
+  const day = (weekday || '').toLowerCase();
+  if (Array.isArray(allowedDays)) {
+    return allowedDays.some((d) => (d || '').toLowerCase() === day);
+  }
+  const norm = (allowedDays || 'any_day').toLowerCase();
+  if (norm === 'any_day' || norm === 'any' || norm === 'all') return true;
+  if (norm === 'weekdays' || norm === 'weekday') {
+    return ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'].includes(day);
+  }
+  if (norm === 'weekends' || norm === 'weekend') {
+    return ['saturday', 'sunday'].includes(day);
+  }
+  return norm === day;
+}
+
+export function parseTimeToMinutes(timeStr: string): number {
+  if (!timeStr) return 0;
+  const [hStr, mStr] = timeStr.split(':');
+  const h = parseInt(hStr, 10) || 0;
+  const m = parseInt(mStr, 10) || 0;
+  return h * 60 + m;
+}
+
+export function adjustForSpecificHours(
+  baseDate: Date,
+  startTime: string,
+  endTime: string,
+  allowedDays: string | string[],
+  timeZone: string
+): Date {
+  const startMinutes = parseTimeToMinutes(startTime || '08:00');
+  const endMinutes = parseTimeToMinutes(endTime || '22:00');
+
+  let candidate = new Date(baseDate.getTime());
+
+  for (let i = 0; i < 14; i++) {
+    const parts = getDatePartsInTimezone(candidate, timeZone);
+    const isDayAllowed = checkDayAllowed(parts.weekday, allowedDays);
+    const curMins = parts.hour * 60 + parts.minute;
+
+    if (isDayAllowed) {
+      if (startMinutes <= endMinutes) {
+        if (curMins >= startMinutes && curMins <= endMinutes) {
+          return candidate;
+        }
+        if (curMins < startMinutes) {
+          const diffMs = (startMinutes - curMins) * 60 * 1000 - parts.second * 1000;
+          return new Date(candidate.getTime() + Math.max(0, diffMs));
+        }
+      } else {
+        // Overnight window (e.g. 22:00 to 06:00)
+        if (curMins >= startMinutes || curMins <= endMinutes) {
+          return candidate;
+        }
+        if (curMins < startMinutes && curMins > endMinutes) {
+          const diffMs = (startMinutes - curMins) * 60 * 1000 - parts.second * 1000;
+          return new Date(candidate.getTime() + Math.max(0, diffMs));
+        }
+      }
+    }
+
+    const minsToNextStart = 24 * 60 - curMins + startMinutes;
+    candidate = new Date(candidate.getTime() + minsToNextStart * 60 * 1000 - parts.second * 1000);
+  }
+
+  return candidate;
+}
+
 export interface DispatchTriggerParams {
   workspaceId: string;
   instagramAccountId: string;
@@ -208,7 +324,11 @@ export class AutomationService {
     const query: any = { workspaceId: new mongoose.Types.ObjectId(workspaceId) };
 
     const isTrash = filters.isTrash === true || filters.isTrash === 'true';
-    query.isTrash = isTrash;
+    if (isTrash) {
+      query.isTrash = true;
+    } else {
+      query.isTrash = { $ne: true };
+    }
 
     if (filters.status && filters.status !== 'all') {
       query.status = filters.status;
@@ -251,7 +371,68 @@ export class AutomationService {
     return automation;
   }
 
+  /**
+   * Validate workflow nodes (including Randomizer nodes) before publishing/activating
+   */
+  public validateWorkflowNodes(nodes: any[]) {
+    for (const node of nodes || []) {
+      if (node.type === 'randomizerNode' || node.type === 'randomizer') {
+        const branches =
+          node.data?.randomizerBranches ||
+          node.config?.variations ||
+          node.config?.randomizerBranches ||
+          [];
+        if (branches.length === 0) {
+          throw new BadRequestError(
+            `Randomizer node "${node.data?.title || 'Randomizer'}" must have at least one variation.`
+          );
+        }
+        const totalPct = branches.reduce(
+          (sum: number, b: any) => sum + (Math.round(Number(b.percentage)) || 0),
+          0
+        );
+        if (totalPct !== 100) {
+          throw new BadRequestError(
+            `Randomizer node "${node.data?.title || 'Randomizer'}" traffic must equal 100% (currently ${totalPct}%).`
+          );
+        }
+      }
+
+      if (node.type === 'smartDelayNode' || node.type === 'smart_delay') {
+        const cfg =
+          node.data?.smartDelayConfig ||
+          node.config?.smartDelayConfig ||
+          node.data?.delayConfig ||
+          node.config?.delayConfig;
+        if (cfg?.mode === 'duration') {
+          const amount = Number(cfg.amount ?? cfg.duration?.amount ?? cfg.delayConfig?.amount);
+          if (!amount || isNaN(amount) || amount <= 0) {
+            throw new BadRequestError(
+              `Smart Delay node "${node.data?.title || 'Smart Delay'}" must have a duration greater than 0.`
+            );
+          }
+        } else if (cfg?.mode === 'date') {
+          const customFieldId = cfg.customFieldId || cfg.dynamicDate?.customFieldId;
+          if (cfg.dateType === 'dynamic' && !customFieldId) {
+            throw new BadRequestError(
+              `Smart Delay node "${node.data?.title || 'Smart Delay'}" requires a custom date field to be selected.`
+            );
+          }
+          if (cfg.dateType === 'specific' && !cfg.specificDate) {
+            throw new BadRequestError(
+              `Smart Delay node "${node.data?.title || 'Smart Delay'}" requires a specific date to be set.`
+            );
+          }
+        }
+      }
+    }
+  }
+
   async createAutomation(workspaceId: string, userId: string, data: any) {
+    if (data.status === 'active' && data.nodes) {
+      this.validateWorkflowNodes(data.nodes);
+    }
+
     const automation = await Automation.create({
       workspaceId: new mongoose.Types.ObjectId(workspaceId),
       instagramAccountId: data.instagramAccountId
@@ -304,6 +485,10 @@ export class AutomationService {
         : undefined;
     }
 
+    if (automation.status === 'active') {
+      this.validateWorkflowNodes(automation.nodes || []);
+    }
+
     await automation.save();
     return automation;
   }
@@ -345,14 +530,25 @@ export class AutomationService {
     if (!automation) throw new NotFoundError('Automation not found');
 
     automation.status = automation.status === 'active' ? 'paused' : 'active';
+    if (automation.status === 'active') {
+      this.validateWorkflowNodes(automation.nodes || []);
+    }
+
     await automation.save();
     return automation;
   }
 
   async deleteAutomation(workspaceId: string, id: string, permanent = false) {
+    const wId = mongoose.Types.ObjectId.isValid(workspaceId)
+      ? new mongoose.Types.ObjectId(workspaceId)
+      : workspaceId;
+    const autoId = mongoose.Types.ObjectId.isValid(id)
+      ? new mongoose.Types.ObjectId(id)
+      : id;
+
     const automation = await Automation.findOne({
-      _id: id,
-      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+      _id: autoId,
+      workspaceId: wId,
     });
 
     if (!automation) throw new NotFoundError('Automation not found');
@@ -371,16 +567,88 @@ export class AutomationService {
   }
 
   async restoreAutomation(workspaceId: string, id: string) {
+    const wId = mongoose.Types.ObjectId.isValid(workspaceId)
+      ? new mongoose.Types.ObjectId(workspaceId)
+      : workspaceId;
+    const autoId = mongoose.Types.ObjectId.isValid(id)
+      ? new mongoose.Types.ObjectId(id)
+      : id;
+
     const automation = await Automation.findOne({
-      _id: id,
-      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+      _id: autoId,
+      workspaceId: wId,
     });
 
     if (!automation) throw new NotFoundError('Automation not found');
 
     automation.isTrash = false;
+    if (automation.status === 'active') {
+      this.validateWorkflowNodes(automation.nodes || []);
+    }
+
     await automation.save();
     return automation;
+  }
+
+  async bulkDeleteAutomations(workspaceId: string, ids: string[], permanent = false) {
+    if (!ids || !ids.length) return { success: true, deletedCount: 0 };
+    const validIds = ids
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+    if (!validIds.length) return { success: true, deletedCount: 0 };
+
+    const wId = mongoose.Types.ObjectId.isValid(workspaceId)
+      ? new mongoose.Types.ObjectId(workspaceId)
+      : workspaceId;
+
+    if (permanent) {
+      await AutomationExecution.deleteMany({ automationId: { $in: validIds } });
+      const res = await Automation.deleteMany({
+        _id: { $in: validIds },
+        workspaceId: wId,
+      });
+      return { success: true, permanent: true, deletedCount: res.deletedCount };
+    } else {
+      const res = await Automation.updateMany(
+        { _id: { $in: validIds }, workspaceId: wId },
+        { $set: { isTrash: true, status: 'paused' } }
+      );
+      return { success: true, permanent: false, modifiedCount: res.modifiedCount };
+    }
+  }
+
+  async bulkRestoreAutomations(workspaceId: string, ids: string[]) {
+    if (!ids || !ids.length) return { success: true, modifiedCount: 0 };
+    const validIds = ids
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+    if (!validIds.length) return { success: true, modifiedCount: 0 };
+
+    const wId = mongoose.Types.ObjectId.isValid(workspaceId)
+      ? new mongoose.Types.ObjectId(workspaceId)
+      : workspaceId;
+
+    const res = await Automation.updateMany(
+      { _id: { $in: validIds }, workspaceId: wId },
+      { $set: { isTrash: false } }
+    );
+    return { success: true, modifiedCount: res.modifiedCount };
+  }
+
+  async emptyTrash(workspaceId: string) {
+    const wId = mongoose.Types.ObjectId.isValid(workspaceId)
+      ? new mongoose.Types.ObjectId(workspaceId)
+      : workspaceId;
+
+    const trashed = await Automation.find({ workspaceId: wId, isTrash: true }, { _id: 1 });
+    const trashedIds = trashed.map((t) => t._id);
+
+    if (trashedIds.length > 0) {
+      await AutomationExecution.deleteMany({ automationId: { $in: trashedIds } });
+      const res = await Automation.deleteMany({ _id: { $in: trashedIds }, workspaceId: wId });
+      return { success: true, deletedCount: res.deletedCount };
+    }
+    return { success: true, deletedCount: 0 };
   }
 
   async getExecutions(workspaceId: string, automationId: string, limit = 20) {
@@ -390,6 +658,104 @@ export class AutomationService {
     })
       .sort({ startedAt: -1 })
       .limit(limit);
+  }
+
+  /**
+   * Get Randomizer performance analytics from execution logs
+   */
+  async getRandomizerStats(
+    workspaceId: string,
+    automationId: string,
+    nodeId?: string
+  ) {
+    const query: any = {
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+      automationId: new mongoose.Types.ObjectId(automationId),
+      'actionsExecuted.actionType': 'randomizer_execution',
+    };
+
+    const executions = await AutomationExecution.find(query)
+      .select('actionsExecuted contactId createdAt')
+      .lean();
+
+    const statsByNode: Record<
+      string,
+      {
+        nodeId: string;
+        totalExecutions: number;
+        variations: Record<
+          string,
+          {
+            id: string;
+            label: string;
+            percentage: number;
+            actualContacts: number;
+            actualPercentage: number;
+          }
+        >;
+      }
+    > = {};
+
+    for (const exec of executions) {
+      const randomizerActions = (exec.actionsExecuted || []).filter(
+        (a: any) =>
+          a.actionType === 'randomizer_execution' &&
+          (!nodeId || a.nodeId === nodeId || a.output?.nodeId === nodeId)
+      );
+
+      for (const action of randomizerActions) {
+        const out = (action as any).output || {};
+        const nId = (action as any).nodeId || out.nodeId || 'randomizer';
+        if (!statsByNode[nId]) {
+          statsByNode[nId] = {
+            nodeId: nId,
+            totalExecutions: 0,
+            variations: {},
+          };
+        }
+
+        const nodeStats = statsByNode[nId];
+        nodeStats.totalExecutions += 1;
+
+        const varId = out.selectedVariationId || out.selectedVariationLabel || 'unknown';
+        const varLabel = out.selectedVariationLabel || varId;
+        const confPct = out.configuredPercentage || 0;
+
+        if (!nodeStats.variations[varId]) {
+          nodeStats.variations[varId] = {
+            id: varId,
+            label: varLabel,
+            percentage: confPct,
+            actualContacts: 0,
+            actualPercentage: 0,
+          };
+        }
+
+        nodeStats.variations[varId].actualContacts += 1;
+      }
+    }
+
+    // Compute actual percentage distribution
+    for (const nId of Object.keys(statsByNode)) {
+      const nStats = statsByNode[nId];
+      const total = nStats.totalExecutions;
+      for (const varId of Object.keys(nStats.variations)) {
+        const v = nStats.variations[varId];
+        v.actualPercentage = total > 0 ? Math.round((v.actualContacts / total) * 100) : 0;
+      }
+    }
+
+    if (nodeId) {
+      return (
+        statsByNode[nodeId] || {
+          nodeId,
+          totalExecutions: 0,
+          variations: {},
+        }
+      );
+    }
+
+    return statsByNode;
   }
 
   /**
@@ -444,6 +810,10 @@ export class AutomationService {
         { triggerType: { $in: triggerTypeMatches } },
         { 'triggerConfiguration.triggerId': { $in: triggerTypeMatches } },
         { 'triggerConfiguration.trigger.type': { $in: triggerTypeMatches } },
+        { 'nodes.data.triggers.type': { $in: triggerTypeMatches } },
+        { 'nodes.data.trigger.type': { $in: triggerTypeMatches } },
+        { 'nodes.data.triggerType': { $in: triggerTypeMatches } },
+        { 'nodes.data.triggerConfig.triggerId': { $in: triggerTypeMatches } },
       ],
       $and: [
         {
@@ -460,6 +830,7 @@ export class AutomationService {
       `[Automation] dispatchTrigger (${triggerType}): Found ${automations.length} active automations to evaluate`
     );
 
+    let matchedCount = 0;
     for (const auto of automations) {
       try {
         const matches = this.checkTriggerMatch(auto, triggerType, eventData);
@@ -468,12 +839,15 @@ export class AutomationService {
           continue;
         }
 
+        matchedCount++;
         logger.info(`[Automation] "${auto.name}" MATCHED! Executing actions...`);
         await this.executeAutomation(auto, instagramAccountId, eventData, sourceEventId);
       } catch (err: any) {
         logger.error(`Error in automation ${auto._id}: ${err.message}`);
       }
     }
+
+    return { matchedCount };
   }
 
   private checkTriggerMatch(
@@ -635,7 +1009,7 @@ export class AutomationService {
     return true;
   }
 
-  private async executeAutomation(
+  public async executeAutomation(
     automation: IAutomation,
     instagramAccountId: string,
     eventData: any,
@@ -687,6 +1061,25 @@ export class AutomationService {
       actionsExecuted: [],
       executionChain: [automation._id.toString()],
     });
+
+    // Preload workspace Bot Fields into execution.collectedData
+    try {
+      const allBotFields = await botFieldService.getBotFields(automation.workspaceId.toString());
+      if (Array.isArray(allBotFields) && allBotFields.length > 0) {
+        if (!execution.collectedData) execution.collectedData = {};
+        for (const bf of allBotFields) {
+          const val = bf.currentValue !== undefined && bf.currentValue !== null ? bf.currentValue : bf.defaultValue;
+          if (val !== undefined && val !== null) {
+            execution.collectedData[bf.name] = val;
+            execution.collectedData[bf.name.toLowerCase()] = val;
+            execution.collectedData[`bot.${bf.name}`] = val;
+            execution.collectedData[`bot.${bf.name.toLowerCase()}`] = val;
+          }
+        }
+      }
+    } catch (bfErr) {
+      logger.warn(`[Automation] Error preloading bot fields: ${bfErr}`);
+    }
 
     try {
       const account = await InstagramAccount.findById(instagramAccountId);
@@ -787,7 +1180,11 @@ export class AutomationService {
       }
       automation.stats.runs = (automation.stats.runs || 0) + 1;
       automation.lastExecutedAt = new Date();
-      await automation.save();
+      if (automation.status === 'active') {
+      this.validateWorkflowNodes(automation.nodes || []);
+    }
+
+    await automation.save();
 
       logger.info(
         `[Automation] Successfully completed execution of "${automation.name}" (Run #${automation.stats.runs})`
@@ -911,7 +1308,7 @@ export class AutomationService {
       }
 
       const pausedData = execution.pausedStepData;
-      if (!pausedData || pausedData.type !== 'delay') {
+      if (!pausedData || (pausedData.type !== 'delay' && pausedData.type !== 'smart_delay_node')) {
         logger.warn(`[Automation] Execution ${executionId} pausedStepData is not a delay`);
         return;
       }
@@ -941,6 +1338,59 @@ export class AutomationService {
       const node = nodes.find((n: any) => n.id === execution.pausedNodeId);
       if (!node) {
         logger.warn(`[Automation] Node ${execution.pausedNodeId} not found in automation`);
+        return;
+      }
+
+      if (pausedData.type === 'smart_delay_node') {
+        logger.info(
+          `[Automation] Resuming smart delay node ${node.id} for execution ${executionId}`
+        );
+
+        execution.actionsExecuted.push({
+          actionType: 'smart_delay_resumed',
+          status: 'success',
+          nodeId: node.id,
+          executedAt: new Date(),
+          output: {
+            resumedAt: new Date(),
+            nodeId: node.id,
+          },
+        } as any);
+
+        execution.pausedNodeId = undefined;
+        execution.pausedStepData = undefined;
+
+        const nextEdges = edges.filter(
+          (e: any) => e.source === node.id && (!e.sourceHandle || e.sourceHandle === 'output')
+        );
+
+        for (const nextEdge of nextEdges) {
+          const nextNode = nodes.find((n: any) => n.id === nextEdge.target);
+          if (nextNode && nextNode.id !== node.id) {
+            const subRes = await this.executeNodeAndFollow({
+              node: nextNode,
+              automation,
+              account,
+              metaApiService,
+              eventData: pausedData.eventData || {
+                contactIgsid: execution.contactIgsid,
+                variables: execution.collectedData || {},
+              },
+              execution,
+              nodes,
+              edges,
+            });
+            if (subRes?.paused) {
+              return;
+            }
+          }
+        }
+
+        execution.executionStatus = 'completed';
+        execution.completedAt = new Date();
+        execution.durationMs = Date.now() - execution.startedAt.getTime();
+        await execution.save();
+        logger.info(`[Automation] Delayed execution ${executionId} completed successfully`);
         return;
       }
 
@@ -1374,7 +1824,7 @@ export class AutomationService {
     instagramAccountId: string;
     recipientIgsid: string;
     username?: string;
-    messageType: 'image' | 'video' | 'audio' | 'file' | 'text';
+    messageType: 'image' | 'video' | 'audio' | 'file' | 'text' | 'template';
     text: string;
     attachment: {
       type: string;
@@ -1382,6 +1832,7 @@ export class AutomationService {
       title?: string;
       duration?: number;
       size?: number;
+      payload?: any;
     };
     mid?: string;
     success: boolean;
@@ -1478,6 +1929,7 @@ export class AutomationService {
       });
 
       socketService.emitToConversation(conversation._id.toString(), 'message:new', messageDoc);
+      redisService.flushInboxCache(workspaceId, conversation._id.toString()).catch(() => {});
     } catch (crmErr: any) {
       logger.error(`[Automation] Error updating CRM records for ${messageType} DM: ${crmErr.message}`);
     }
@@ -1656,7 +2108,7 @@ export class AutomationService {
           return { paused: true };
         }
 
-        // C. Image Content Block
+        // C. Image / Card / Carousel Content Block
         else if (block.type === 'image') {
           if (recipientIgsid && recipientIgsid !== 'unknown') {
             const rawCards: any[] =
@@ -1666,90 +2118,188 @@ export class AutomationService {
             
             const validCards = rawCards.filter((c: any) => c && c.imageUrl && c.imageUrl.trim() !== '');
 
-            for (const card of validCards) {
-              let fullImageUrl = card.imageUrl.trim();
-              if (fullImageUrl.startsWith('/uploads/')) {
-                const base = env.BACKEND_URL || 'http://localhost:5000';
-                fullImageUrl = `${base.replace(/\/$/, '')}${fullImageUrl}`;
-              }
+            if (validCards.length > 0) {
+              const hasCardMetadata = validCards.some(
+                (c: any) =>
+                  (c.title && c.title.trim() !== '') ||
+                  (c.subtitle && c.subtitle.trim() !== '') ||
+                  (Array.isArray(c.buttons) && c.buttons.length > 0)
+              ) || validCards.length > 1;
 
-              logger.info(`[Automation] Sending image message from node ${node.id} to ${recipientIgsid}: ${fullImageUrl}`);
-              let imgSendSuccess = false;
-              let imgSentMid: string | undefined;
-
-              if (metaApiService) {
-                try {
-                  const imgRes = await metaApiService.sendImageMessage(
-                    account.instagramAccountId,
-                    recipientIgsid,
-                    fullImageUrl
-                  );
-                  imgSendSuccess = true;
-                  imgSentMid = imgRes.message_id;
-                  logger.info(`[Automation] Image DM successfully sent via IGSID: ${imgSentMid}`);
-                } catch (imgErr: any) {
-                  logger.error(`[Automation] Image DM sending failed: ${imgErr.message}`);
-                  execution.actionsExecuted.push({
-                    actionType: 'send_image',
-                    status: 'failed',
-                    error: imgErr.message,
+              if (hasCardMetadata) {
+                // Send as official Meta Generic Template (Single Card or Swipeable Carousel)
+                const elements: any[] = validCards.map((card: any) => {
+                  const cardTitle =
+                    (card.title && card.title.trim()) ||
+                    (card.subtitle && card.subtitle.trim()) ||
+                    'Card';
+                  const fullImageUrl = resolvePublicMediaUrl(card.imageUrl);
+                  const cardButtons = (card.buttons || block.buttons || []).slice(0, 3).map((btn: any) => {
+                    const btnTitle = (btn.title && btn.title.trim()) || 'Button';
+                    const btnUrl = btn.url || btn.actionConfig?.url;
+                    if (btnUrl && (btnUrl.startsWith('http://') || btnUrl.startsWith('https://'))) {
+                      return {
+                        type: 'web_url' as const,
+                        url: btnUrl,
+                        title: btnTitle.substring(0, 20),
+                      };
+                    }
+                    return {
+                      type: 'postback' as const,
+                      title: btnTitle.substring(0, 20),
+                      payload: `btn_${btn.id || btn.payload || btnTitle}`,
+                    };
                   });
-                }
-              } else {
-                imgSendSuccess = true;
-                imgSentMid = `mid_mock_img_${Date.now()}`;
-              }
 
-              execution.actionsExecuted.push({
-                actionType: 'send_image',
-                status: imgSendSuccess ? 'success' : 'failed',
-                output: {
-                  recipient: recipientIgsid,
-                  imageUrl: fullImageUrl,
-                  title: card.title,
-                  mid: imgSentMid,
-                },
-              });
-
-              await this.recordCrmMediaMessage({
-                workspaceId,
-                instagramAccountId,
-                recipientIgsid,
-                username: eventData.contactUsername,
-                messageType: 'image',
-                text: card.title || card.subtitle || '[Image]',
-                attachment: {
-                  type: 'image',
-                  url: fullImageUrl,
-                  title: card.title,
-                },
-                mid: imgSentMid,
-                success: imgSendSuccess,
-              });
-
-              // Optional card caption/buttons
-              let captionText = '';
-              if (card.title) captionText += card.title;
-              if (card.subtitle) captionText += (captionText ? '\n' : '') + card.subtitle;
-              if (card.cardUrl && card.cardUrl.trim() !== '') captionText += (captionText ? '\n' : '') + card.cardUrl;
-              if (Array.isArray(card.buttons) && card.buttons.length > 0) {
-                for (const btn of card.buttons) {
-                  if (btn.title && btn.url && btn.url.trim() !== '' && btn.url !== 'https://') {
-                    captionText += `\n\n${btn.title}: ${btn.url}`;
+                  const el: any = {
+                    title: cardTitle.substring(0, 80),
+                    image_url: fullImageUrl,
+                  };
+                  if (card.subtitle && card.subtitle.trim()) {
+                    el.subtitle = card.subtitle.trim().substring(0, 80);
                   }
-                }
-              }
+                  if (card.cardUrl && (card.cardUrl.startsWith('http://') || card.cardUrl.startsWith('https://'))) {
+                    el.default_action = {
+                      type: 'web_url',
+                      url: card.cardUrl,
+                    };
+                  }
+                  if (cardButtons.length > 0) {
+                    el.buttons = cardButtons;
+                  }
+                  return el;
+                });
 
-              if (captionText.trim() && metaApiService) {
-                try {
-                  await metaApiService.sendDirectMessage(
-                    account.instagramAccountId,
-                    recipientIgsid,
-                    captionText
-                  );
-                } catch (capErr: any) {
-                  logger.warn(`[Automation] Caption DM sending failed: ${capErr.message}`);
+                logger.info(
+                  `[Automation] Sending ${elements.length}-card Generic Template from node ${node.id} to ${recipientIgsid}`
+                );
+
+                let cardSendSuccess = false;
+                let cardSentMid: string | undefined;
+
+                if (metaApiService) {
+                  try {
+                    const templateRes = await metaApiService.sendGenericTemplate(
+                      account.instagramAccountId,
+                      recipientIgsid,
+                      elements
+                    );
+                    cardSendSuccess = true;
+                    cardSentMid = templateRes.message_id;
+                    logger.info(`[Automation] Generic Template successfully sent via IGSID: ${cardSentMid}`);
+                  } catch (tplErr: any) {
+                    logger.error(`[Automation] Generic Template failed: ${tplErr.message}. Attempting image + text fallback.`);
+                    // Fallback: Send first image + text with buttons
+                    try {
+                      const firstCard = validCards[0];
+                      const firstImageUrl = resolvePublicMediaUrl(firstCard.imageUrl);
+                      const imgRes = await metaApiService.sendImageMessage(
+                        account.instagramAccountId,
+                        recipientIgsid,
+                        firstImageUrl
+                      );
+                      cardSendSuccess = true;
+                      cardSentMid = imgRes.message_id;
+
+                      let captionFallback = `${firstCard.title || ''}\n${firstCard.subtitle || ''}`.trim();
+                      const btnList = firstCard.buttons || block.buttons || [];
+                      for (const b of btnList) {
+                        const bUrl = b.url || b.actionConfig?.url;
+                        if (bUrl) captionFallback += `\n\n${b.title}: ${bUrl}`;
+                      }
+                      if (captionFallback.trim()) {
+                        await metaApiService.sendDirectMessage(
+                          account.instagramAccountId,
+                          recipientIgsid,
+                          captionFallback
+                        );
+                      }
+                    } catch (fbErr: any) {
+                      logger.error(`[Automation] Card fallback also failed: ${fbErr.message}`);
+                    }
+                  }
+                } else {
+                  cardSendSuccess = true;
+                  cardSentMid = `mid_mock_card_${Date.now()}`;
                 }
+
+                execution.actionsExecuted.push({
+                  actionType: 'send_card',
+                  status: cardSendSuccess ? 'success' : 'failed',
+                  output: {
+                    recipient: recipientIgsid,
+                    cardCount: elements.length,
+                    mid: cardSentMid,
+                  },
+                });
+
+                const primaryCard = validCards[0];
+                await this.recordCrmMediaMessage({
+                  workspaceId,
+                  instagramAccountId,
+                  recipientIgsid,
+                  username: eventData.contactUsername,
+                  messageType: 'image',
+                  text: primaryCard.title || primaryCard.subtitle || '[Card]',
+                  attachment: {
+                    type: 'image',
+                    url: resolvePublicMediaUrl(primaryCard.imageUrl),
+                    title: primaryCard.title,
+                  },
+                  mid: cardSentMid,
+                  success: cardSendSuccess,
+                });
+              } else {
+                // Pure single image without card metadata
+                const singleCard = validCards[0];
+                const fullImageUrl = resolvePublicMediaUrl(singleCard.imageUrl);
+
+                logger.info(`[Automation] Sending image message from node ${node.id} to ${recipientIgsid}: ${fullImageUrl}`);
+                let imgSendSuccess = false;
+                let imgSentMid: string | undefined;
+
+                if (metaApiService) {
+                  try {
+                    const imgRes = await metaApiService.sendImageMessage(
+                      account.instagramAccountId,
+                      recipientIgsid,
+                      fullImageUrl
+                    );
+                    imgSendSuccess = true;
+                    imgSentMid = imgRes.message_id;
+                    logger.info(`[Automation] Image DM successfully sent via IGSID: ${imgSentMid}`);
+                  } catch (imgErr: any) {
+                    logger.error(`[Automation] Image DM sending failed: ${imgErr.message}`);
+                  }
+                } else {
+                  imgSendSuccess = true;
+                  imgSentMid = `mid_mock_img_${Date.now()}`;
+                }
+
+                execution.actionsExecuted.push({
+                  actionType: 'send_image',
+                  status: imgSendSuccess ? 'success' : 'failed',
+                  output: {
+                    recipient: recipientIgsid,
+                    imageUrl: fullImageUrl,
+                    mid: imgSentMid,
+                  },
+                });
+
+                await this.recordCrmMediaMessage({
+                  workspaceId,
+                  instagramAccountId,
+                  recipientIgsid,
+                  username: eventData.contactUsername,
+                  messageType: 'image',
+                  text: '[Image]',
+                  attachment: {
+                    type: 'image',
+                    url: fullImageUrl,
+                  },
+                  mid: imgSentMid,
+                  success: imgSendSuccess,
+                });
               }
             }
           }
@@ -1762,11 +2312,7 @@ export class AutomationService {
           const fileSize = block.fileSize || block.config?.fileSize;
 
           if (fileUrl && recipientIgsid && recipientIgsid !== 'unknown') {
-            let fullPdfUrl = fileUrl.trim();
-            if (fullPdfUrl.startsWith('/uploads/')) {
-              const base = env.BACKEND_URL || 'http://localhost:5000';
-              fullPdfUrl = `${base.replace(/\/$/, '')}${fullPdfUrl}`;
-            }
+            const fullPdfUrl = resolvePublicMediaUrl(fileUrl);
 
             let sizeFormatted = '';
             if (typeof fileSize === 'number' && fileSize > 0) {
@@ -1830,11 +2376,7 @@ export class AutomationService {
           const fileName = block.fileName || block.config?.fileName || 'audio.mp3';
 
           if (audioUrl && recipientIgsid && recipientIgsid !== 'unknown') {
-            let fullAudioUrl = audioUrl.trim();
-            if (fullAudioUrl.startsWith('/uploads/')) {
-              const base = env.BACKEND_URL || 'http://localhost:5000';
-              fullAudioUrl = `${base.replace(/\/$/, '')}${fullAudioUrl}`;
-            }
+            const fullAudioUrl = resolvePublicMediaUrl(audioUrl);
 
             logger.info(`[Automation] Sending audio block from node ${node.id} to ${recipientIgsid}: ${fullAudioUrl}`);
             let audioSendSuccess = false;
@@ -1851,20 +2393,9 @@ export class AutomationService {
                 audioSentMid = audioRes.message_id;
                 logger.info(`[Automation] Audio DM sent natively via Meta API: ${audioSentMid}`);
               } catch (audioErr: any) {
-                logger.warn(
-                  `[Automation] Native audio message failed (${audioErr.message}), falling back to secure direct link message`
+                logger.error(
+                  `[Automation] Native audio message failed: ${audioErr.message}`
                 );
-                try {
-                  const fallbackRes = await metaApiService.sendDirectMessage(
-                    account.instagramAccountId,
-                    recipientIgsid,
-                    `🎵 ${fileName}\n\nListen: ${fullAudioUrl}`
-                  );
-                  audioSendSuccess = true;
-                  audioSentMid = fallbackRes.message_id;
-                } catch (fbErr: any) {
-                  logger.error(`[Automation] Audio fallback link failed: ${fbErr.message}`);
-                }
               }
             } else {
               audioSendSuccess = true;
@@ -1902,11 +2433,7 @@ export class AutomationService {
           const fileName = block.fileName || block.config?.fileName || 'video.mp4';
 
           if (videoUrl && recipientIgsid && recipientIgsid !== 'unknown') {
-            let fullVideoUrl = videoUrl.trim();
-            if (fullVideoUrl.startsWith('/uploads/')) {
-              const base = env.BACKEND_URL || 'http://localhost:5000';
-              fullVideoUrl = `${base.replace(/\/$/, '')}${fullVideoUrl}`;
-            }
+            const fullVideoUrl = resolvePublicMediaUrl(videoUrl);
 
             logger.info(`[Automation] Sending video block from node ${node.id} to ${recipientIgsid}: ${fullVideoUrl}`);
             let videoSendSuccess = false;
@@ -1923,20 +2450,9 @@ export class AutomationService {
                 videoSentMid = vidRes.message_id;
                 logger.info(`[Automation] Video DM sent natively via Meta API: ${videoSentMid}`);
               } catch (vidErr: any) {
-                logger.warn(
-                  `[Automation] Native video message failed (${vidErr.message}), falling back to secure direct link message`
+                logger.error(
+                  `[Automation] Native video message failed: ${vidErr.message}`
                 );
-                try {
-                  const fallbackRes = await metaApiService.sendDirectMessage(
-                    account.instagramAccountId,
-                    recipientIgsid,
-                    `🎬 ${fileName}\n\nWatch: ${fullVideoUrl}`
-                  );
-                  videoSendSuccess = true;
-                  videoSentMid = fallbackRes.message_id;
-                } catch (fbErr: any) {
-                  logger.error(`[Automation] Video fallback link failed: ${fbErr.message}`);
-                }
               }
             } else {
               videoSendSuccess = true;
@@ -1973,12 +2489,29 @@ export class AutomationService {
           const hasReply = Boolean(block.hasReply || block.config?.hasReply || block.type === 'data_collection');
           let messageText = block.text || block.config?.question || nodeData.messageText || '';
 
-          // Append clickable button links if defined on this block or node
+          // Resolve buttons defined on this block or node
           const btnList = block.buttons || (i === 0 ? nodeData.buttons : []) || [];
+          const formattedButtons: any[] = [];
           if (Array.isArray(btnList) && btnList.length > 0) {
-            for (const btn of btnList) {
-              if (btn.title && btn.url && btn.url.trim() !== '' && btn.url !== 'https://') {
-                messageText += `\n\n${btn.title}: ${btn.url}`;
+            for (const btn of btnList.slice(0, 3)) {
+              const btnTitle = (btn.title && btn.title.trim()) || 'Button';
+              const rawUrl = (btn.actionConfig?.url || btn.url || '').trim();
+              const isWebUrl =
+                btn.actionType === 'open_website' ||
+                (rawUrl && rawUrl !== 'https://' && (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')));
+
+              if (isWebUrl && rawUrl && rawUrl !== 'https://') {
+                formattedButtons.push({
+                  type: 'web_url' as const,
+                  url: rawUrl,
+                  title: btnTitle.substring(0, 20),
+                });
+              } else {
+                formattedButtons.push({
+                  type: 'postback' as const,
+                  title: btnTitle.substring(0, 20),
+                  payload: `btn_${btn.id || btn.payload || btnTitle}`,
+                });
               }
             }
           }
@@ -1992,9 +2525,10 @@ export class AutomationService {
           };
           messageText = this.replaceVariables(messageText, variablesMap);
 
-          if (messageText.trim()) {
+          if (messageText.trim() || formattedButtons.length > 0) {
+            const effectiveText = messageText.trim() || ' ';
             logger.info(
-              `[Automation] Sending text block ${i} from node ${node.id} to recipient ${recipientIgsid || 'unknown'}`
+              `[Automation] Sending text block ${i} (buttons: ${formattedButtons.length}) from node ${node.id} to recipient ${recipientIgsid || 'unknown'}`
             );
 
             let sendSuccess = false;
@@ -2003,10 +2537,17 @@ export class AutomationService {
             if (metaApiService) {
               if (eventData.commentId && i === 0) {
                 try {
+                  // For comment private replies, Meta only accepts text; append button links if present
+                  let commentReplyText = effectiveText;
+                  for (const fb of formattedButtons) {
+                    if (fb.type === 'web_url') {
+                      commentReplyText += `\n\n${fb.title}: ${fb.url}`;
+                    }
+                  }
                   const res = await metaApiService.sendPrivateReplyToComment(
                     account.instagramAccountId,
                     eventData.commentId,
-                    messageText
+                    commentReplyText
                   );
                   sendSuccess = true;
                   sentMid = res.message_id;
@@ -2047,14 +2588,69 @@ export class AutomationService {
                     }
                   }
 
-                  const dmRes = await metaApiService.sendDirectMessage(
-                    account.instagramAccountId,
-                    recipientIgsid,
-                    messageText,
-                    quickReplies
-                  );
-                  sendSuccess = true;
-                  sentMid = dmRes.message_id;
+                  // 1. If buttons are defined and no quick replies, send as an interactive Generic Template card
+                  if (formattedButtons.length > 0 && (!quickReplies || quickReplies.length === 0)) {
+                    try {
+                      let tplTitle = effectiveText.substring(0, 80);
+                      let tplSubtitle: string | undefined = undefined;
+                      if (effectiveText.length > 80 && effectiveText.length <= 160) {
+                        tplSubtitle = effectiveText.substring(80, 160);
+                      } else if (effectiveText.length > 160) {
+                        // Send full text preamble first, then button card
+                        await metaApiService.sendDirectMessage(
+                          account.instagramAccountId,
+                          recipientIgsid,
+                          effectiveText
+                        );
+                        tplTitle = (block.subtitle || nodeData.subtitle || 'Please choose an option:').substring(0, 80);
+                      }
+
+                      const templateRes = await metaApiService.sendGenericTemplate(
+                        account.instagramAccountId,
+                        recipientIgsid,
+                        [
+                          {
+                            title: tplTitle || ' ',
+                            subtitle: tplSubtitle,
+                            buttons: formattedButtons,
+                          },
+                        ]
+                      );
+                      sendSuccess = true;
+                      sentMid = templateRes.message_id;
+                      logger.info(`[Automation] Interactive Button Card successfully sent via IGSID: ${sentMid}`);
+                    } catch (tplErr: any) {
+                      logger.warn(
+                        `[Automation] Generic Template for buttons failed (${tplErr.message}), falling back to text DM with link`
+                      );
+                      let fallbackText = effectiveText;
+                      for (const fb of formattedButtons) {
+                        if (fb.type === 'web_url') {
+                          fallbackText += `\n\n${fb.title}: ${fb.url}`;
+                        } else {
+                          fallbackText += `\n\n[${fb.title}]`;
+                        }
+                      }
+                      const dmRes = await metaApiService.sendDirectMessage(
+                        account.instagramAccountId,
+                        recipientIgsid,
+                        fallbackText,
+                        quickReplies
+                      );
+                      sendSuccess = true;
+                      sentMid = dmRes.message_id;
+                    }
+                  } else {
+                    // Plain text message
+                    const dmRes = await metaApiService.sendDirectMessage(
+                      account.instagramAccountId,
+                      recipientIgsid,
+                      effectiveText,
+                      quickReplies
+                    );
+                    sendSuccess = true;
+                    sentMid = dmRes.message_id;
+                  }
                 } catch (dmErr: any) {
                   logger.error(`[Automation] Text DM failed: ${dmErr.message}`);
                 }
@@ -2067,17 +2663,33 @@ export class AutomationService {
             execution.actionsExecuted.push({
               actionType: 'send_dm',
               status: sendSuccess ? 'success' : 'failed',
-              output: { recipient: recipientIgsid, messageText, mid: sentMid },
+              output: { recipient: recipientIgsid, messageText: effectiveText, mid: sentMid },
             });
 
+            const isButtonCard = formattedButtons.length > 0;
             await this.recordCrmMediaMessage({
               workspaceId,
               instagramAccountId,
               recipientIgsid,
               username: eventData.contactUsername,
-              messageType: 'text',
-              text: messageText,
-              attachment: { type: 'text', url: '', title: '' },
+              messageType: isButtonCard ? 'template' : 'text',
+              text: effectiveText,
+              attachment: isButtonCard
+                ? {
+                    type: 'template',
+                    url: '',
+                    title: effectiveText,
+                    payload: {
+                      template_type: 'generic',
+                      elements: [
+                        {
+                          title: effectiveText,
+                          buttons: formattedButtons,
+                        },
+                      ],
+                    },
+                  }
+                : { type: 'text', url: '', title: '' },
               mid: sentMid,
               success: sendSuccess,
             });
@@ -2264,23 +2876,8 @@ export class AutomationService {
 
               // Interpolate dynamic variables
               if (typeof rawValue === 'string') {
-                const variablesMap: Record<string, any> = {
-                  ...(eventData.variables || {}),
-                  ...(execution.collectedData || {}),
-                  'contact.first_name': contact.firstName || eventData.userName || '',
-                  'contact.last_name': contact.lastName || '',
-                  'contact.full_name': contact.fullName || contact.username || eventData.userName || '',
-                  'contact.name': contact.fullName || contact.username || eventData.userName || '',
-                  'contact.email': contact.email || '',
-                  'contact.phone': contact.phone || '',
-                  'contact.id': contact._id?.toString() || '',
-                  'contact.username': contact.username || '',
-                  username: eventData.contactUsername || contact.username || '',
-                };
-
-                for (const [vKey, vVal] of Object.entries(variablesMap)) {
-                  rawValue = rawValue.replace(new RegExp(`{{\\s*${vKey}\\s*}}`, 'gi'), String(vVal));
-                }
+                const variablesMap = this.buildVariablesMap({ contact, eventData, execution });
+                rawValue = this.resolveVariableValue(rawValue, variablesMap);
               }
 
               // Cast value according to field type
@@ -2450,6 +3047,25 @@ export class AutomationService {
                   variables: execution.collectedData || {},
                 },
               });
+
+              if (botResult.success) {
+                if (!execution.collectedData) execution.collectedData = {};
+                const fName = botResult.botFieldName;
+                const fVal = botResult.newValue;
+                if (fName) {
+                  execution.collectedData[fName] = fVal;
+                  execution.collectedData[fName.toLowerCase()] = fVal;
+                  execution.collectedData[`bot.${fName}`] = fVal;
+                  execution.collectedData[`bot.${fName.toLowerCase()}`] = fVal;
+                }
+                if (config.botFieldName) {
+                  execution.collectedData[config.botFieldName] = fVal;
+                  execution.collectedData[config.botFieldName.toLowerCase()] = fVal;
+                  execution.collectedData[`bot.${config.botFieldName}`] = fVal;
+                  execution.collectedData[`bot.${config.botFieldName.toLowerCase()}`] = fVal;
+                }
+                execution.markModified('collectedData');
+              }
 
               execution.actionsExecuted.push({
                 actionType: 'set_bot_field',
@@ -2857,24 +3473,8 @@ export class AutomationService {
             }
 
             // Resolve dynamic variables in message text
-            const variablesMap: Record<string, any> = {
-              ...(eventData.variables || {}),
-              ...(execution.collectedData || {}),
-              'Full Name': contact?.fullName || contact?.username || eventData.userName || 'Someone',
-              'contact.full_name': contact?.fullName || contact?.username || eventData.userName || '',
-              'contact.name': contact?.fullName || contact?.username || eventData.userName || '',
-              'contact.first_name': contact?.firstName || eventData.userName || '',
-              'contact.last_name': contact?.lastName || '',
-              'contact.email': contact?.email || '',
-              'contact.phone': contact?.phone || '',
-              'contact.id': contact?._id?.toString() || '',
-              'contact.username': contact?.username || eventData.contactUsername || '',
-            };
-
-            for (const [vKey, vVal] of Object.entries(variablesMap)) {
-              rawMessage = rawMessage.replace(new RegExp(`{{\\s*${vKey}\\s*}}`, 'gi'), String(vVal));
-              rawMessage = rawMessage.replace(new RegExp(`\\b${vKey}\\b`, 'g'), String(vVal));
-            }
+            const variablesMap = this.buildVariablesMap({ contact, eventData, execution });
+            rawMessage = this.resolveVariableValue(rawMessage, variablesMap);
 
             // Find eligible recipient user IDs in workspace
             let recipientUserIds: mongoose.Types.ObjectId[] = [];
@@ -2966,44 +3566,8 @@ export class AutomationService {
             });
           } else {
             try {
-              const varsMap: Record<string, any> = {
-                ...(eventData.variables || {}),
-                ...(execution.collectedData || {}),
-                'contact.id': contact?._id?.toString() || '',
-                'contact.first_name': contact?.firstName || eventData.userName || '',
-                'contact.last_name': contact?.lastName || '',
-                'contact.full_name': contact?.fullName || contact?.username || eventData.userName || '',
-                'contact.name': contact?.fullName || contact?.username || eventData.userName || '',
-                'contact.email': contact?.email || '',
-                'contact.phone': contact?.phone || '',
-                'contact.username': contact?.username || eventData.contactUsername || '',
-                'contact.instagram_username': contact?.username || eventData.contactUsername || '',
-                'contact.instagram_id': eventData.contactIgsid || (contact as any)?.instagramScopedId || '',
-                'First Name': contact?.firstName || eventData.userName || '',
-                'Last Name': contact?.lastName || '',
-                'Full Name': contact?.fullName || contact?.username || eventData.userName || '',
-                'Email': contact?.email || '',
-                'Phone': contact?.phone || '',
-                'Contact Id': contact?._id?.toString() || '',
-              };
-              if (contact?.customFields && typeof contact.customFields === 'object') {
-                for (const [cfK, cfV] of Object.entries(contact.customFields)) {
-                  varsMap[`custom.${cfK}`] = cfV;
-                  varsMap[cfK] = cfV;
-                }
-              }
-
-              const resolveVal = (valPattern: any) => {
-                if (valPattern === undefined || valPattern === null) return '';
-                let str = String(valPattern);
-                for (const [vk, vv] of Object.entries(varsMap)) {
-                  str = str.replace(new RegExp(`{{\\s*${vk}\\s*}}`, 'gi'), String(vv ?? ''));
-                }
-                if (str in varsMap) {
-                  str = String(varsMap[str] ?? '');
-                }
-                return str;
-              };
+              const varsMap = this.buildVariablesMap({ contact, eventData, execution });
+              const resolveVal = (valPattern: any) => this.resolveVariableValue(valPattern, varsMap);
 
               const rowData: Record<string, any> = {};
               if (Array.isArray(conf.mappings)) {
@@ -3076,30 +3640,8 @@ export class AutomationService {
             });
           } else {
             try {
-              const varsMap: Record<string, any> = {
-                ...(eventData.variables || {}),
-                ...(execution.collectedData || {}),
-                'contact.id': contact?._id?.toString() || '',
-                'contact.first_name': contact?.firstName || eventData.userName || '',
-                'contact.last_name': contact?.lastName || '',
-                'contact.full_name': contact?.fullName || contact?.username || eventData.userName || '',
-                'contact.name': contact?.fullName || contact?.username || eventData.userName || '',
-                'contact.email': contact?.email || '',
-                'contact.phone': contact?.phone || '',
-                'contact.username': contact?.username || eventData.contactUsername || '',
-                'Email': contact?.email || '',
-                'Phone': contact?.phone || '',
-              };
-              let resolvedSearchVal = String(rawSearchValue);
-              for (const [vk, vv] of Object.entries(varsMap)) {
-                resolvedSearchVal = resolvedSearchVal.replace(
-                  new RegExp(`{{\\s*${vk}\\s*}}`, 'gi'),
-                  String(vv ?? '')
-                );
-              }
-              if (resolvedSearchVal in varsMap) {
-                resolvedSearchVal = String(varsMap[resolvedSearchVal] ?? '');
-              }
+              const varsMap = this.buildVariablesMap({ contact, eventData, execution });
+              const resolvedSearchVal = this.resolveVariableValue(rawSearchValue, varsMap);
 
               const result = await googleSheetsService.getRowByValue({
                 userId: rawUserId,
@@ -3167,33 +3709,8 @@ export class AutomationService {
             });
           } else {
             try {
-              const varsMap: Record<string, any> = {
-                ...(eventData.variables || {}),
-                ...(execution.collectedData || {}),
-                'contact.id': contact?._id?.toString() || '',
-                'contact.first_name': contact?.firstName || eventData.userName || '',
-                'contact.last_name': contact?.lastName || '',
-                'contact.full_name': contact?.fullName || contact?.username || eventData.userName || '',
-                'contact.name': contact?.fullName || contact?.username || eventData.userName || '',
-                'contact.email': contact?.email || '',
-                'contact.phone': contact?.phone || '',
-                'contact.username': contact?.username || eventData.contactUsername || '',
-                'Email': contact?.email || '',
-                'Phone': contact?.phone || '',
-              };
-
-              const resolveVal = (valPattern: any) => {
-                if (valPattern === undefined || valPattern === null) return '';
-                let str = String(valPattern);
-                for (const [vk, vv] of Object.entries(varsMap)) {
-                  str = str.replace(new RegExp(`{{\\s*${vk}\\s*}}`, 'gi'), String(vv ?? ''));
-                }
-                if (str in varsMap) {
-                  str = String(varsMap[str] ?? '');
-                }
-                return str;
-              };
-
+              const varsMap = this.buildVariablesMap({ contact, eventData, execution });
+              const resolveVal = (valPattern: any) => this.resolveVariableValue(valPattern, varsMap);
               const resolvedSearchVal = resolveVal(rawSearchValue);
 
               const columnUpdates: Record<string, any> = {};
@@ -3420,6 +3937,1340 @@ export class AutomationService {
       }
     }
 
+    // 4. WhatsApp Template Node (Send response to WhatsApp via template)
+    if (node.type === 'whatsappNode' || node.type === 'whatsappTemplateNode' || node.type === 'whatsapp') {
+      const nodeData = node.data || {};
+      const workspace = await Workspace.findById(workspaceId);
+      const apiKey = workspace?.settings?.whatsappApiKey;
+
+      let contact = null;
+      if (eventData.contactId && mongoose.Types.ObjectId.isValid(eventData.contactId)) {
+        contact = await Contact.findById(eventData.contactId);
+      } else if (eventData.contactIgsid) {
+        contact = await Contact.findOne({
+          workspaceId: automation.workspaceId,
+          igsid: eventData.contactIgsid,
+        });
+      }
+
+      // Build variable replacement mapping
+      const variablesMap: Record<string, any> = {
+        ...(eventData.variables || {}),
+        ...(execution.collectedData || {}),
+        username: contact?.username || eventData.userName || eventData.contactUsername || '',
+        name: contact?.fullName || contact?.username || eventData.userName || '',
+        first_name: contact?.firstName || eventData.userName || '',
+        last_name: contact?.lastName || '',
+        phone: contact?.phone || contact?.whatsappId || eventData.phone || execution.collectedData?.phone || '',
+        whatsapp_id: contact?.whatsappId || contact?.phone || '',
+      };
+
+      if (contact?.customFields) {
+        const cfEntries = contact.customFields instanceof Map
+          ? Array.from(contact.customFields.entries())
+          : Object.entries(contact.customFields);
+        for (const [cfKey, cfVal] of cfEntries) {
+          variablesMap[cfKey] = cfVal;
+          variablesMap[`custom_${cfKey}`] = cfVal;
+        }
+      }
+
+      // Resolve recipient phone number
+      let rawPhone = nodeData.phone || '{{phone}}';
+      let targetPhone = this.replaceVariables(rawPhone, variablesMap);
+      if (!targetPhone || targetPhone === '{{phone}}' || targetPhone === '{{whatsapp_id}}') {
+        targetPhone = String(variablesMap.phone || variablesMap.whatsapp_id || '');
+      }
+      targetPhone = targetPhone.replace(/\D/g, '');
+
+      const templateId = String(nodeData.templateId || nodeData.templateName || '').trim();
+
+      // Resolve body parameters if present
+      let resolvedBodyParams: string[] | undefined = undefined;
+      if (Array.isArray(nodeData.bodyParams) && nodeData.bodyParams.length > 0) {
+        resolvedBodyParams = nodeData.bodyParams.map((p: any) =>
+          this.replaceVariables(String(p ?? ''), variablesMap)
+        );
+      }
+
+      // Resolve header parameters if present
+      let resolvedHeaderParam: any = undefined;
+      if (
+        nodeData.headerParam &&
+        nodeData.headerParam.type &&
+        (nodeData.headerParam.url || nodeData.headerParam.mediaUrl)
+      ) {
+        const rawUrl = nodeData.headerParam.url || nodeData.headerParam.mediaUrl;
+        const resolvedUrl = this.replaceVariables(String(rawUrl || ''), variablesMap);
+        resolvedHeaderParam = {
+          type: nodeData.headerParam.type,
+          url: resolvedUrl,
+        };
+        if (nodeData.headerParam.type === 'document' && nodeData.headerParam.fileName) {
+          resolvedHeaderParam.fileName = this.replaceVariables(
+            String(nodeData.headerParam.fileName || ''),
+            variablesMap
+          );
+        }
+      }
+
+      // Validation
+      if (!apiKey) {
+        const err = 'WhatsApp API Key (starts with ic_) is not configured in Settings.';
+        logger.warn(`[Automation] ${err}`);
+        execution.actionsExecuted.push({
+          actionType: 'whatsapp_send_template',
+          status: 'failed',
+          error: err,
+          output: { phone: targetPhone, templateId },
+        });
+        return { paused: false };
+      }
+
+      if (!targetPhone) {
+        const err = 'No valid phone number found for WhatsApp template delivery.';
+        logger.warn(`[Automation] ${err}`);
+        execution.actionsExecuted.push({
+          actionType: 'whatsapp_send_template',
+          status: 'failed',
+          error: err,
+          output: { templateId },
+        });
+        return { paused: false };
+      }
+
+      if (!templateId) {
+        const err = 'No WhatsApp templateId selected in automation node.';
+        logger.warn(`[Automation] ${err}`);
+        execution.actionsExecuted.push({
+          actionType: 'whatsapp_send_template',
+          status: 'failed',
+          error: err,
+          output: { phone: targetPhone },
+        });
+        return { paused: false };
+      }
+
+      // Dispatch to WhatsApp Send-Template API
+      try {
+        const sendResult = await whatsAppTemplateService.sendTemplate({
+          apiKey,
+          phone: targetPhone,
+          templateId,
+          bodyParams: resolvedBodyParams,
+          headerParam: resolvedHeaderParam,
+        });
+
+        execution.actionsExecuted.push({
+          actionType: 'whatsapp_send_template',
+          status: 'success',
+          output: {
+            phone: targetPhone,
+            templateId,
+            bodyParams: resolvedBodyParams,
+            headerParam: resolvedHeaderParam,
+            response: sendResult.data,
+          },
+        });
+        logger.info(
+          `[Automation] WhatsApp template "${templateId}" sent successfully to ${targetPhone}`
+        );
+      } catch (err: any) {
+        const errMsg =
+          err.response?.data?.error ||
+          err.response?.data?.message ||
+          err.message ||
+          'Failed to send WhatsApp template';
+        logger.error(
+          `[Automation] WhatsApp template "${templateId}" failed for ${targetPhone}: ${errMsg}`
+        );
+        execution.actionsExecuted.push({
+          actionType: 'whatsapp_send_template',
+          status: 'failed',
+          error: errMsg,
+          output: {
+            phone: targetPhone,
+            templateId,
+            bodyParams: resolvedBodyParams,
+            headerParam: resolvedHeaderParam,
+          },
+        });
+      }
+
+      return { paused: false };
+    }
+
+    // 5. Condition Node (Evaluate Recommended Conditions: Tag, Email, Follows Your Account)
+    if (node.type === 'conditionNode' || node.type === 'condition') {
+      const nodeData = node.data || {};
+      const nodeConfig = node.config || nodeData.config || {};
+      const logicOp = (nodeData.operator || nodeData.conditionOperator || nodeConfig.operator || 'all').toLowerCase();
+      const conditionList: any[] = nodeData.conditions || nodeConfig.conditions || [];
+
+      // Resolve contact record
+      let contact: any = null;
+      if (eventData.contactId && mongoose.Types.ObjectId.isValid(eventData.contactId)) {
+        contact = await Contact.findById(eventData.contactId);
+      } else if (eventData.contactIgsid) {
+        contact = await Contact.findOne({
+          workspaceId: automation.workspaceId,
+          $or: [
+            { instagramScopedId: eventData.contactIgsid },
+            { igsid: eventData.contactIgsid },
+          ],
+        });
+      }
+
+      if (!contact && eventData.contactUsername) {
+        contact = await Contact.findOne({
+          workspaceId: automation.workspaceId,
+          username: eventData.contactUsername.toLowerCase().trim(),
+        });
+      }
+
+      const conditionResults: Array<{
+        matched: boolean;
+        evaluated: boolean;
+        unavailable?: boolean;
+        warning?: string;
+        type?: string;
+        op?: string;
+        [key: string]: any;
+      }> = [];
+
+      for (const cond of conditionList) {
+        const fieldType = (cond.fieldType || cond.type || cond.field || '').toLowerCase();
+        const fieldKey = (cond.field || cond.id || '').toLowerCase();
+        const category = (cond.category || '').toLowerCase();
+        const dataType = (cond.dataType || '').toLowerCase();
+        const op = (cond.operator || 'is').toLowerCase().trim();
+
+        // 1. Tag Condition (Recommended & General Filters)
+        if (fieldType === 'tag' || fieldKey === 'tag' || dataType === 'tag') {
+          const contactTags = Array.isArray(contact?.tags)
+            ? contact.tags.map((t: string) => (t || '').trim().toLowerCase())
+            : [];
+
+          let targetTagName = (cond.tagName || cond.name || cond.tag || '').trim();
+          if (cond.tagId && mongoose.Types.ObjectId.isValid(cond.tagId)) {
+            const tagDoc = await Tag.findOne({
+              _id: cond.tagId,
+              workspaceId: automation.workspaceId,
+            });
+            if (tagDoc) {
+              targetTagName = tagDoc.name.trim();
+            }
+          }
+
+          const targetLower = targetTagName.toLowerCase();
+          const hasTag = targetLower.length > 0 && contactTags.includes(targetLower);
+
+          let matched = false;
+          if (op === 'is') {
+            matched = hasTag;
+          } else if (op === "isn't" || op === 'isnt' || op === 'is_not' || op === 'not_is') {
+            matched = !hasTag;
+          } else {
+            matched = hasTag;
+          }
+
+          conditionResults.push({ matched, evaluated: true, type: 'tag', targetTagName, op });
+          continue;
+        }
+
+        // 2. Email Condition (Recommended category: is_known / is_unknown)
+        if (
+          (fieldType === 'email' || fieldKey === 'email') &&
+          (category === 'recommended' || (!dataType && !cond.caseSensitive && (op === 'is_known' || op === 'is_unknown' || op === 'known' || op === 'unknown')))
+        ) {
+          const rawEmail = typeof contact?.email === 'string' ? contact.email.trim() : '';
+          const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+          const isValidEmail = rawEmail.length > 0 && emailRegex.test(rawEmail);
+
+          let matched = false;
+          if (op === 'is_known' || op === 'known' || op === 'is known') {
+            matched = isValidEmail;
+          } else if (op === 'is_unknown' || op === 'unknown' || op === 'is unknown') {
+            matched = !isValidEmail;
+          } else {
+            matched = isValidEmail;
+          }
+
+          conditionResults.push({ matched, evaluated: true, type: 'email', op, isValidEmail });
+          continue;
+        }
+
+        // 3. Follows Your Account Condition (Recommended category)
+        if (
+          (fieldType === 'follows_your_account' || fieldKey === 'follows_your_account' || fieldType === 'follows_account') &&
+          category === 'recommended'
+        ) {
+          let isFollower: boolean | null = null;
+          let isUnavailable = false;
+          let warnMsg = '';
+
+          if (typeof contact?.customFields?.follows_your_account === 'boolean') {
+            isFollower = contact.customFields.follows_your_account;
+          } else if (typeof contact?.isFollower === 'boolean') {
+            isFollower = contact.isFollower;
+          } else if (metaApiService && eventData.contactIgsid) {
+            const followerCheck = await metaApiService.checkFollowerStatus(eventData.contactIgsid);
+            if (followerCheck.status === 'follows') {
+              isFollower = true;
+            } else if (followerCheck.status === 'not_follows') {
+              isFollower = false;
+            } else {
+              isUnavailable = true;
+              warnMsg = followerCheck.warning || 'Follower relationship data unavailable from Meta API.';
+            }
+          } else {
+            isUnavailable = true;
+            warnMsg = 'Follower relationship data unavailable or Instagram account disconnected.';
+          }
+
+          if (isUnavailable || isFollower === null) {
+            logger.warn(`[Automation] Condition "Follows your account" could not be verified: ${warnMsg}`);
+            conditionResults.push({
+              matched: false,
+              evaluated: false,
+              unavailable: true,
+              warning: warnMsg,
+              type: 'follows_your_account',
+              op,
+            });
+            continue;
+          }
+
+          let matched = false;
+          if (op === 'yes' || op === 'true') {
+            matched = isFollower === true;
+          } else if (op === 'no' || op === 'false') {
+            matched = isFollower === false;
+          } else {
+            matched = isFollower === true;
+          }
+
+          conditionResults.push({ matched, evaluated: true, type: 'follows_your_account', op, isFollower });
+          continue;
+        }
+
+        // 4. Custom User Fields Category (evaluated with high priority before generic system field type matches)
+        const isCustomField =
+          category === 'custom_fields' ||
+          fieldType === 'custom' ||
+          Boolean(cond.customFieldId) ||
+          Boolean(cond.customFieldType);
+
+        if (isCustomField) {
+          let fieldDoc: any = null;
+          const fieldLookup = cond.customFieldId || cond.field || cond.id;
+
+          if (fieldLookup && mongoose.Types.ObjectId.isValid(fieldLookup)) {
+            fieldDoc = await CustomField.findOne({
+              _id: fieldLookup,
+              workspaceId: automation.workspaceId,
+            });
+          }
+          if (!fieldDoc && cond.field) {
+            fieldDoc = await CustomField.findOne({
+              workspaceId: automation.workspaceId,
+              $or: [{ name: cond.field }, { key: cond.field }],
+            });
+          }
+
+          if (!fieldDoc && cond.customFieldId) {
+            logger.warn(
+              `[Automation] Custom User Field "${cond.name || cond.field}" (${cond.customFieldId}) was not found or deleted.`
+            );
+          }
+
+          const fType = (
+            fieldDoc?.type ||
+            cond.dataType ||
+            cond.customFieldType ||
+            'text'
+          ).toLowerCase();
+
+          const rawVal =
+            (fieldDoc?._id ? contact?.customFields?.[fieldDoc._id.toString()] : undefined) ??
+            (fieldDoc?.key ? contact?.customFields?.[fieldDoc.key] : undefined) ??
+            (fieldDoc?.name ? contact?.customFields?.[fieldDoc.name] : undefined) ??
+            (cond.field ? contact?.customFields?.[cond.field] : undefined) ??
+            (cond.customFieldId ? contact?.customFields?.[cond.customFieldId] : undefined);
+
+          const result = customFieldService.evaluateFieldLogic(fType, op, rawVal, cond);
+
+          conditionResults.push({
+            matched: result.matched,
+            evaluated: result.evaluated,
+            unavailable: result.unavailable,
+            type: 'custom_field',
+            field: fieldDoc?.name || cond.name || cond.field,
+            fieldType: fType,
+            op,
+            value: result.value,
+          });
+          continue;
+        }
+
+        // 5. System Field: Messaging Window Segment Condition
+        if (fieldKey === 'messaging_window_segment' || dataType === 'enum') {
+          const rawDate = contact?.lastInteractionAt || contact?.updatedAt;
+          const lastDate = rawDate ? new Date(rawDate) : null;
+          let segment = 'outside_window';
+
+          if (lastDate && !isNaN(lastDate.getTime())) {
+            const elapsedMs = Date.now() - lastDate.getTime();
+            if (elapsedMs <= 24 * 60 * 60 * 1000) {
+              segment = 'recent_interaction';
+            }
+          }
+
+          const targetSegment = (cond.value || 'recent_interaction').toLowerCase().trim();
+          let matched = false;
+          if (op === 'is' || op === '==' || op === '===') {
+            matched = segment === targetSegment;
+          } else if (op === "isn't" || op === 'isnt' || op === 'is_not' || op === '!=') {
+            matched = segment !== targetSegment;
+          } else {
+            matched = segment === targetSegment;
+          }
+
+          conditionResults.push({
+            matched,
+            evaluated: true,
+            type: 'messaging_window_segment',
+            op,
+            segment,
+            targetSegment,
+          });
+          continue;
+        }
+
+        // 5. System Field: Follower Count (Instagram Numeric)
+        if (fieldKey === 'follower_count' || dataType === 'number') {
+          const rawCount = contact?.customFields?.follower_count ?? (contact as any)?.followerCount;
+          const isCountAvailable =
+            rawCount !== undefined && rawCount !== null && rawCount !== '' && !isNaN(Number(rawCount));
+
+          if (!isCountAvailable) {
+            let matched = false;
+            if (op === 'is_unknown' || op === 'is unknown' || op === 'unknown') {
+              matched = true;
+            } else if (op === 'has_any_value' || op === 'has any value') {
+              matched = false;
+            } else {
+              matched = false;
+            }
+
+            conditionResults.push({
+              matched,
+              evaluated: true,
+              unavailable: !matched && !['is_unknown', 'is unknown', 'has_any_value', 'has any value'].includes(op),
+              type: 'follower_count',
+              op,
+              rawCount: null,
+            });
+            continue;
+          }
+
+          const count = Math.max(0, Math.floor(Number(rawCount)));
+          const target = Math.max(0, Math.floor(Number(cond.value) || 0));
+          let matched = false;
+
+          if (op === 'is_unknown' || op === 'is unknown' || op === 'unknown') {
+            matched = false;
+          } else if (op === 'has_any_value' || op === 'has any value') {
+            matched = true;
+          } else if (op === 'greater_than' || op === 'greater than' || op === '>') {
+            matched = count > target;
+          } else if (op === 'greater_than_or_equal' || op === 'greater than or equal' || op === '>=') {
+            matched = count >= target;
+          } else if (op === 'less_than' || op === 'less than' || op === '<') {
+            matched = count < target;
+          } else if (op === 'less_than_or_equal' || op === 'less than or equal' || op === '<=') {
+            matched = count <= target;
+          } else if (op === 'is_exactly' || op === 'is exactly' || op === 'is' || op === '==' || op === '===') {
+            matched = count === target;
+          } else if (op === "isn't" || op === 'isnt' || op === 'is_not' || op === '!=') {
+            matched = count !== target;
+          } else {
+            matched = count === target;
+          }
+
+          conditionResults.push({
+            matched,
+            evaluated: true,
+            type: 'follower_count',
+            op,
+            count,
+            target,
+          });
+          continue;
+        }
+
+        // 6. System Field: Date Conditions (Last Interaction, Last Seen)
+        if (fieldKey === 'last_interaction' || fieldKey === 'last_seen' || dataType === 'date') {
+          let rawDate = contact?.lastInteractionAt;
+          if (!rawDate && contact?.customFields?.last_interaction) {
+            rawDate = contact.customFields.last_interaction;
+          }
+          if (!rawDate && contact?.customFields?.last_seen) {
+            rawDate = contact.customFields.last_seen;
+          }
+          if (!rawDate && contact?.updatedAt) {
+            rawDate = contact.updatedAt;
+          }
+
+          const contactDate = rawDate ? new Date(rawDate) : null;
+          const hasValidDate = contactDate instanceof Date && !isNaN(contactDate.getTime());
+
+          if (!hasValidDate) {
+            let matched = false;
+            if (op === 'is_unknown' || op === 'is unknown' || op === 'unknown') {
+              matched = true;
+            } else if (op === 'has_any_value' || op === 'has any value') {
+              matched = false;
+            } else {
+              matched = false;
+            }
+
+            conditionResults.push({
+              matched,
+              evaluated: true,
+              unavailable: !matched && !['is_unknown', 'is unknown', 'has_any_value', 'has any value'].includes(op),
+              type: 'date',
+              field: fieldKey,
+              op,
+              date: null,
+            });
+            continue;
+          }
+
+          let matched = false;
+          if (op === 'is_unknown' || op === 'is unknown' || op === 'unknown') {
+            matched = false;
+          } else if (op === 'has_any_value' || op === 'has any value') {
+            matched = true;
+          } else {
+            const isRelative =
+              cond.dateType === 'relative' ||
+              op === 'less_than' ||
+              op === 'less than' ||
+              op === 'more_than' ||
+              op === 'more than';
+
+            if (isRelative) {
+              const amount = Math.max(0, Number(cond.timeAmount) || 24);
+              const unit = (cond.timeUnit || 'hours').toLowerCase();
+              const unitMs =
+                unit === 'minutes' ? 60 * 1000 : unit === 'days' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000;
+              const durationMs = amount * unitMs;
+              const elapsedMs = Date.now() - contactDate.getTime();
+
+              if (op === 'less_than' || op === 'less than') {
+                matched = elapsedMs < durationMs;
+              } else if (op === 'more_than' || op === 'more than') {
+                matched = elapsedMs > durationMs;
+              } else if (op === 'after') {
+                matched = contactDate.getTime() > (Date.now() - durationMs);
+              } else if (op === 'before') {
+                matched = contactDate.getTime() < (Date.now() - durationMs);
+              } else if (op === 'on') {
+                const targetDate = new Date(Date.now() - durationMs);
+                matched = contactDate.toDateString() === targetDate.toDateString();
+              }
+            } else {
+              const targetDate = cond.value ? new Date(cond.value) : null;
+              if (!targetDate || isNaN(targetDate.getTime())) {
+                matched = false;
+              } else if (op === 'after') {
+                matched = contactDate.getTime() > targetDate.getTime();
+              } else if (op === 'before') {
+                matched = contactDate.getTime() < targetDate.getTime();
+              } else if (op === 'on') {
+                matched = contactDate.toDateString() === targetDate.toDateString();
+              } else if (op === 'less_than' || op === 'less than') {
+                matched = contactDate.getTime() > targetDate.getTime();
+              } else if (op === 'more_than' || op === 'more than') {
+                matched = contactDate.getTime() < targetDate.getTime();
+              }
+            }
+          }
+
+          conditionResults.push({
+            matched,
+            evaluated: true,
+            type: 'date',
+            field: fieldKey,
+            op,
+            contactDate: contactDate.toISOString(),
+          });
+          continue;
+        }
+
+        // 7. System Field: Boolean Conditions
+        if (
+          dataType === 'boolean' ||
+          ['subscribed', 'opted_in', 'is_verified', 'business_follows_contact'].includes(fieldKey) ||
+          (fieldKey === 'follows_your_account' && category !== 'recommended')
+        ) {
+          let rawBool: boolean | null = null;
+
+          if (fieldKey === 'subscribed') {
+            if (contact?.customFields?.subscribed !== undefined) {
+              rawBool = Boolean(contact.customFields.subscribed);
+            } else if (contact?.status === 'blocked') {
+              rawBool = false;
+            } else if (contact?.emailOptIn || contact?.smsOptIn || contact?.whatsappOptIn) {
+              rawBool = true;
+            } else if (contact?.status === 'active') {
+              rawBool = true;
+            } else {
+              rawBool = null;
+            }
+          } else if (fieldKey === 'opted_in') {
+            if (contact?.customFields?.opted_in !== undefined) {
+              rawBool = Boolean(contact.customFields.opted_in);
+            } else if (contact?.emailOptIn || contact?.smsOptIn || contact?.whatsappOptIn) {
+              rawBool = true;
+            } else {
+              rawBool = null;
+            }
+          } else if (fieldKey === 'is_verified') {
+            if (contact?.isVerified !== undefined && contact?.isVerified !== null) {
+              rawBool = Boolean(contact.isVerified);
+            } else if (contact?.customFields?.is_verified !== undefined) {
+              rawBool = Boolean(contact.customFields.is_verified);
+            } else {
+              rawBool = null;
+            }
+          } else if (fieldKey === 'business_follows_contact') {
+            if (contact?.customFields?.business_follows_contact !== undefined) {
+              rawBool = Boolean(contact.customFields.business_follows_contact);
+            } else {
+              rawBool = null;
+            }
+          } else if (fieldKey === 'follows_your_account') {
+            if (contact?.customFields?.follows_your_account !== undefined) {
+              rawBool = Boolean(contact.customFields.follows_your_account);
+            } else if (contact?.isFollower !== undefined) {
+              rawBool = Boolean(contact.isFollower);
+            } else if (metaApiService && eventData.contactIgsid) {
+              const followerCheck = await metaApiService.checkFollowerStatus(eventData.contactIgsid);
+              if (followerCheck.status === 'follows') rawBool = true;
+              else if (followerCheck.status === 'not_follows') rawBool = false;
+              else rawBool = null;
+            } else {
+              rawBool = null;
+            }
+          } else if (contact?.customFields?.[cond.field] !== undefined) {
+            rawBool = Boolean(contact.customFields[cond.field]);
+          }
+
+          if (rawBool === null || rawBool === undefined) {
+            let matched = false;
+            if (op === 'is_unknown' || op === 'is unknown' || op === 'unknown') {
+              matched = true;
+            } else if (op === 'has_any_value' || op === 'has any value') {
+              matched = false;
+            } else {
+              matched = false;
+            }
+
+            conditionResults.push({
+              matched,
+              evaluated: true,
+              unavailable: !matched && !['is_unknown', 'is unknown', 'has_any_value', 'has any value'].includes(op),
+              type: 'boolean',
+              field: fieldKey,
+              op,
+              value: null,
+            });
+            continue;
+          }
+
+          const targetBool =
+            cond.value === 'yes' ||
+            cond.value === true ||
+            cond.value === 'Yes' ||
+            cond.value === 'true';
+
+          let matched = false;
+          if (op === 'is_unknown' || op === 'is unknown' || op === 'unknown') {
+            matched = false;
+          } else if (op === 'has_any_value' || op === 'has any value') {
+            matched = true;
+          } else if (op === 'is' || op === '==' || op === '===') {
+            matched = rawBool === targetBool;
+          } else if (op === "isn't" || op === 'isnt' || op === 'is_not' || op === '!=') {
+            matched = rawBool !== targetBool;
+          } else {
+            matched = rawBool === targetBool;
+          }
+
+          conditionResults.push({
+            matched,
+            evaluated: true,
+            type: 'boolean',
+            field: fieldKey,
+            op,
+            rawBool,
+            targetBool,
+          });
+          continue;
+        }
+
+        // 8. System Field: Text Conditions
+        if (
+          dataType === 'text' ||
+          ['first_name', 'last_name', 'full_name', 'phone', 'username', 'contact_id', 'last_reply_type', 'page_name'].includes(fieldKey) ||
+          (fieldKey === 'email' && category === 'system_fields')
+        ) {
+          let rawVal: any = '';
+
+          if (fieldKey === 'first_name') {
+            rawVal = contact?.firstName || eventData?.contactFirstName || (contact?.fullName ? contact.fullName.split(' ')[0] : '');
+          } else if (fieldKey === 'last_name') {
+            rawVal = contact?.lastName || eventData?.contactLastName || (contact?.fullName ? contact.fullName.split(' ').slice(1).join(' ') : '');
+          } else if (fieldKey === 'full_name') {
+            rawVal = contact?.fullName || [contact?.firstName, contact?.lastName].filter(Boolean).join(' ') || eventData?.contactFullName || '';
+          } else if (fieldKey === 'email') {
+            rawVal = contact?.email || eventData?.contactEmail || '';
+          } else if (fieldKey === 'phone') {
+            rawVal = contact?.phone || contact?.whatsappId || eventData?.contactPhone || '';
+          } else if (fieldKey === 'username') {
+            rawVal = contact?.username || eventData?.contactUsername || '';
+          } else if (fieldKey === 'contact_id') {
+            rawVal = contact?._id?.toString() || contact?.instagramScopedId || eventData?.contactId || '';
+          } else if (fieldKey === 'page_name') {
+            rawVal = account?.username || account?.name || '';
+          } else if (fieldKey === 'last_reply_type') {
+            rawVal = contact?.customFields?.last_reply_type || '';
+            if (!rawVal && contact?._id) {
+              const lastInbound = await Message.findOne({
+                workspaceId: automation.workspaceId,
+                contactId: contact._id,
+                direction: 'inbound',
+              }).sort({ createdAt: -1 });
+              if (lastInbound?.messageType) {
+                rawVal = lastInbound.messageType;
+              }
+            }
+          } else if (contact?.customFields?.[cond.field] !== undefined) {
+            rawVal = contact.customFields[cond.field];
+          }
+
+          const valStr = rawVal !== null && rawVal !== undefined ? String(rawVal).trim() : '';
+          const isUnknown = valStr.length === 0;
+
+          let matched = false;
+          if (op === 'is_unknown' || op === 'is unknown' || op === 'unknown') {
+            matched = isUnknown;
+          } else if (op === 'has_any_value' || op === 'has any value') {
+            matched = !isUnknown;
+          } else {
+            const caseSensitive = Boolean(cond.caseSensitive);
+            const targetVal = cond.value !== null && cond.value !== undefined ? String(cond.value).trim() : '';
+            const a = caseSensitive ? valStr : valStr.toLowerCase();
+            const b = caseSensitive ? targetVal : targetVal.toLowerCase();
+
+            if (op === 'is' || op === '==' || op === '===') {
+              matched = !isUnknown && a === b;
+            } else if (op === "isn't" || op === 'isnt' || op === 'is_not' || op === '!=') {
+              matched = isUnknown || a !== b;
+            } else if (op === 'contains') {
+              matched = !isUnknown && a.includes(b);
+            } else if (op === 'doesnt_contain' || op === "doesn't contain" || op === 'does_not_contain') {
+              matched = isUnknown || !a.includes(b);
+            } else if (op === 'begins_with' || op === 'begins with' || op === 'starts_with') {
+              matched = !isUnknown && a.startsWith(b);
+            } else {
+              matched = !isUnknown && a === b;
+            }
+          }
+
+          conditionResults.push({
+            matched,
+            evaluated: true,
+            type: 'text',
+            field: fieldKey,
+            op,
+            valStr,
+          });
+          continue;
+        }
+
+        // Generic fallback for unhandled conditions
+        conditionResults.push({ matched: false, evaluated: true });
+      }
+
+      // Compute AND / OR logic
+      let isOverallTrue = false;
+      if (logicOp === 'any' || logicOp === 'or') {
+        // Any condition met
+        isOverallTrue = conditionResults.some((c) => c.matched === true);
+      } else {
+        // All conditions met
+        isOverallTrue =
+          conditionResults.length > 0 &&
+          conditionResults.every((c) => c.matched === true && c.evaluated === true);
+      }
+
+      logger.info(
+        `[Automation] Condition Node "${node.id}" evaluated to ${isOverallTrue ? 'TRUE' : 'FALSE'} (operator: ${logicOp}, conditions: ${conditionList.length})`
+      );
+
+      execution.actionsExecuted.push({
+        actionType: 'condition_evaluation',
+        status: 'completed',
+        nodeId: node.id,
+        output: {
+          logicOperator: logicOp,
+          result: isOverallTrue ? 'TRUE' : 'FALSE',
+          conditionResults,
+        },
+      });
+
+      // Route execution to corresponding branch edges
+      const edges = automation.edges || (automation as any).workflowData?.edges || [];
+      const nodes = automation.nodes || (automation as any).workflowData?.nodes || [];
+
+      const validHandles = isOverallTrue
+        ? ['true', 'output_true', 'yes']
+        : ['false', 'output_false', 'no', 'if_not'];
+
+      let branchEdges = edges.filter(
+        (e: any) => e.source === node.id && validHandles.includes(e.sourceHandle)
+      );
+
+      // Fallback: If isOverallTrue and no branch handle edge exists, check standard output
+      if (branchEdges.length === 0 && isOverallTrue) {
+        branchEdges = edges.filter(
+          (e: any) => e.source === node.id && (!e.sourceHandle || e.sourceHandle === 'output')
+        );
+      }
+
+      logger.info(
+        `[Automation] Condition Node "${node.id}" routing to ${isOverallTrue ? 'TRUE' : 'FALSE'} branch with ${branchEdges.length} edge(s).`
+      );
+
+      for (const bEdge of branchEdges) {
+        const targetNode = nodes.find((n: any) => n.id === bEdge.target);
+        if (targetNode && targetNode.id !== node.id) {
+          const res = await this.executeNodeAndFollow({
+            node: targetNode,
+            automation,
+            account,
+            metaApiService,
+            eventData,
+            execution,
+            nodes,
+            edges,
+          });
+          if (res?.paused) {
+            return { paused: true };
+          }
+          if (res?.stopped) {
+            return { paused: false, stopped: true };
+          }
+        }
+      }
+
+      return { paused: false, branched: true } as any;
+    }
+
+    // 6. Randomizer Node (Weighted Traffic Split: Stable or Random Assignment)
+    if (node.type === 'randomizerNode' || node.type === 'randomizer') {
+      const nodeData = node.data || {};
+      const nodeConfig = node.config || nodeData.config || {};
+      const randomEveryTime = Boolean(
+        nodeData.randomEveryTime ?? nodeConfig.randomEveryTime ?? false
+      );
+      const variations: any[] =
+        nodeData.randomizerBranches ||
+        nodeConfig.variations ||
+        nodeConfig.randomizerBranches ||
+        [];
+
+      if (variations.length === 0) {
+        logger.warn(`[Automation] Randomizer Node "${node.id}" has no configured variations.`);
+        return { paused: false };
+      }
+
+      // Compute total assigned percentage
+      const totalPercentage = variations.reduce(
+        (sum: number, v: any) => sum + (Math.round(Number(v.percentage)) || 0),
+        0
+      );
+
+      // Resolve contact record & identifier
+      let contact: any = null;
+      if (eventData.contactId && mongoose.Types.ObjectId.isValid(eventData.contactId)) {
+        contact = await Contact.findById(eventData.contactId);
+      } else if (eventData.contactIgsid) {
+        contact = await Contact.findOne({
+          workspaceId: automation.workspaceId,
+          $or: [
+            { instagramScopedId: eventData.contactIgsid },
+            { igsid: eventData.contactIgsid },
+          ],
+        });
+      }
+
+      const contactIdentifier =
+        contact?._id?.toString() ||
+        contact?.instagramScopedId ||
+        eventData.contactId ||
+        eventData.contactIgsid ||
+        eventData.contactUsername ||
+        'anonymous_contact';
+
+      let selVal: number;
+      let executionMode: 'random' | 'stable';
+
+      if (randomEveryTime) {
+        // ON - Pick a random path every time: generate fresh random 0-99
+        executionMode = 'random';
+        selVal = Math.floor(Math.random() * 100);
+      } else {
+        // OFF - Stable assignment: deterministic contact hash
+        executionMode = 'stable';
+        const hashStr = `${contactIdentifier}:${node.id}`;
+        const hashHex = crypto.createHash('sha256').update(hashStr).digest('hex');
+        selVal = parseInt(hashHex.substring(0, 8), 16) % 100; // 0 to 99
+      }
+
+      // Cumulative weighted selection (variations with 0% are skipped and never selected)
+      let cumulative = 0;
+      let selectedVariation: any = null;
+
+      for (const v of variations) {
+        const pct = Math.round(Number(v.percentage)) || 0;
+        if (pct <= 0) continue; // Variations with 0% must never be selected
+        cumulative += pct;
+        if (selVal < cumulative) {
+          selectedVariation = v;
+          break;
+        }
+      }
+
+      // Fallback in case of rounding: pick first variation with > 0%
+      if (!selectedVariation) {
+        selectedVariation =
+          variations.find((v: any) => (Math.round(Number(v.percentage)) || 0) > 0) || variations[0];
+      }
+
+      logger.info(
+        `[Automation] Randomizer Node "${node.id}" executed in ${executionMode} mode (value: ${selVal}/100) -> selected variation "${selectedVariation.label}" (${selectedVariation.percentage}%) for contact ${contactIdentifier}`
+      );
+
+      // Record in execution history
+      execution.actionsExecuted.push({
+        actionType: 'randomizer_execution',
+        status: 'success',
+        nodeId: node.id,
+        output: {
+          nodeId: node.id,
+          workflowId: automation._id.toString(),
+          contactId: contact?._id?.toString() || contactIdentifier,
+          selectedVariationId: selectedVariation.id,
+          selectedVariationLabel: selectedVariation.label,
+          configuredPercentage: selectedVariation.percentage,
+          totalAssignedPercentage: totalPercentage,
+          executionMode,
+          selectionValue: selVal,
+          executedAt: new Date().toISOString(),
+          variations: variations.map((v: any) => ({
+            id: v.id,
+            label: v.label,
+            percentage: v.percentage,
+          })),
+        },
+      });
+
+      // Find output connection for selected variation
+      const edges = automation.edges || (automation as any).workflowData?.edges || [];
+      const nodes = automation.nodes || (automation as any).workflowData?.nodes || [];
+
+      const branchEdges = edges.filter(
+        (e: any) =>
+          e.source === node.id &&
+          (e.sourceHandle === selectedVariation.id ||
+            e.sourceHandle === selectedVariation.label ||
+            e.sourceHandle?.toLowerCase() === selectedVariation.id?.toLowerCase() ||
+            e.sourceHandle?.toLowerCase() === selectedVariation.label?.toLowerCase())
+      );
+
+      if (branchEdges.length === 0) {
+        logger.info(
+          `[Automation] Randomizer Node "${node.id}" selected variation "${selectedVariation.label}" has no outgoing connection. Stopping this branch.`
+        );
+        return { paused: false, branched: true } as any;
+      }
+
+      for (const bEdge of branchEdges) {
+        const targetNode = nodes.find((n: any) => n.id === bEdge.target);
+        if (targetNode && targetNode.id !== node.id) {
+          const res = await this.executeNodeAndFollow({
+            node: targetNode,
+            automation,
+            account,
+            metaApiService,
+            eventData,
+            execution,
+            nodes,
+            edges,
+          });
+          if (res?.paused) return { paused: true };
+          if (res?.stopped) return { paused: false, stopped: true };
+        }
+      }
+
+      return { paused: false, branched: true } as any;
+    }
+
+    // 7. Smart Delay Node
+    if (node.type === 'smartDelayNode' || node.type === 'smart_delay') {
+      const nodeData = node.data || {};
+      const cfg =
+        nodeData.smartDelayConfig ||
+        node.config?.smartDelayConfig ||
+        nodeData.delayConfig ||
+        node.config?.delayConfig ||
+        {};
+
+      const mode: 'duration' | 'date' = cfg.mode || 'duration';
+      const recipientIgsid = eventData?.contactIgsid || execution?.contactIgsid;
+
+      // Find contact if available
+      let contact: any = null;
+      if (execution?.contactId) {
+        contact = await Contact.findById(execution.contactId);
+      }
+      if (!contact && recipientIgsid) {
+        contact = await Contact.findOne({
+          workspaceId: new mongoose.Types.ObjectId(workspaceId),
+          instagramScopedId: recipientIgsid,
+        });
+      }
+
+      let resumeAt: Date | null = null;
+
+      if (mode === 'duration') {
+        let rawAmountStr = String(cfg.amount ?? cfg.duration?.amount ?? 23).trim();
+        if (rawAmountStr.includes('{')) {
+          const varMatch = rawAmountStr.match(/\{+([a-zA-Z0-9_.-]+)\}+/);
+          if (varMatch) {
+            const varName = varMatch[1];
+            const contactVal =
+              contact?.customFields?.[varName] ??
+              execution?.collectedData?.[varName] ??
+              eventData?.variables?.[varName];
+            if (contactVal !== undefined && contactVal !== null) {
+              rawAmountStr = String(contactVal);
+            }
+          }
+        }
+        const amount = Math.max(0, Number(rawAmountStr) || 23);
+        const unit = cfg.unit || cfg.duration?.unit || 'hours';
+
+        let delaySeconds = 0;
+        if (unit === 'seconds') delaySeconds = amount;
+        else if (unit === 'minutes') delaySeconds = amount * 60;
+        else if (unit === 'hours') delaySeconds = amount * 3600;
+        else if (unit === 'days') delaySeconds = amount * 86400;
+
+        let targetDate = new Date(Date.now() + Math.max(1, delaySeconds) * 1000);
+
+        const specificHoursEnabled = Boolean(
+          cfg.specificHoursEnabled ?? cfg.duration?.specificHoursEnabled
+        );
+        if (specificHoursEnabled) {
+          const startTime = cfg.startTime || cfg.duration?.startTime || '08:00';
+          const endTime = cfg.endTime || cfg.duration?.endTime || '22:00';
+          const allowedDays =
+            cfg.days || cfg.allowedDays || cfg.duration?.allowedDays || 'any_day';
+
+          let timeZone = cfg.timezone || cfg.duration?.timezone;
+          if (!timeZone) {
+            if (contact?.customFields?.timezone) {
+              timeZone = contact.customFields.timezone;
+            } else if (account?.timezone) {
+              timeZone = account.timezone;
+            } else {
+              const workspace = await Workspace.findById(workspaceId).select('timezone').lean();
+              timeZone = workspace?.timezone || 'UTC';
+            }
+          }
+
+          targetDate = adjustForSpecificHours(targetDate, startTime, endTime, allowedDays, timeZone);
+        }
+
+        resumeAt = targetDate;
+      } else {
+        // mode === 'date'
+        const dateType = cfg.dateType || 'dynamic';
+
+        if (dateType === 'dynamic') {
+          let fieldKey = cfg.customFieldId || cfg.dynamicDate?.customFieldId;
+          let fieldName =
+            cfg.customFieldName ||
+            cfg.dynamicDate?.customFieldName ||
+            fieldKey;
+
+          if (fieldKey && mongoose.Types.ObjectId.isValid(fieldKey)) {
+            const customFieldDoc = await CustomField.findById(fieldKey).lean();
+            if (customFieldDoc) {
+              fieldKey = customFieldDoc.key || customFieldDoc.name;
+              fieldName = customFieldDoc.name;
+            }
+          }
+
+          let rawDateVal =
+            contact?.customFields?.[fieldKey] ??
+            contact?.customFields?.[fieldName] ??
+            contact?.customFields?.[cfg.customFieldId] ??
+            contact?.customFields?.[cfg.dynamicDate?.customFieldId] ??
+            execution?.collectedData?.[fieldKey] ??
+            execution?.collectedData?.[fieldName] ??
+            eventData?.variables?.[fieldKey];
+
+          if (!rawDateVal) {
+            logger.warn(
+              `[Automation] Smart Delay dynamic date field "${fieldName || fieldKey}" not found on contact`
+            );
+            execution.actionsExecuted.push({
+              actionType: 'smart_delay_skipped',
+              status: 'skipped',
+              nodeId: node.id,
+              executedAt: new Date(),
+              output: {
+                reason: `Dynamic date field "${fieldName || fieldKey}" not found or empty on contact. Automation stopped.`,
+              },
+            } as any);
+            await execution.save();
+            return { paused: false, stopped: true };
+          }
+
+          const parsedDate = new Date(rawDateVal);
+          if (isNaN(parsedDate.getTime())) {
+            logger.warn(
+              `[Automation] Dynamic date field "${fieldName || fieldKey}" value "${rawDateVal}" is not a valid date`
+            );
+            execution.actionsExecuted.push({
+              actionType: 'smart_delay_skipped',
+              status: 'skipped',
+              nodeId: node.id,
+              executedAt: new Date(),
+              output: {
+                reason: `Dynamic date value "${rawDateVal}" is not a valid date. Automation stopped.`,
+              },
+            } as any);
+            await execution.save();
+            return { paused: false, stopped: true };
+          }
+
+          let targetTime = parsedDate.getTime();
+          const shiftEnabled = Boolean(
+            cfg.shiftEnabled ?? cfg.dynamicDate?.shiftEnabled
+          );
+          if (shiftEnabled) {
+            const shiftVal = Math.max(
+              0,
+              Number(cfg.shiftValue ?? cfg.dynamicDate?.shiftValue) || 0
+            );
+            const shiftUnit =
+              cfg.shiftUnit || cfg.dynamicDate?.shiftUnit || 'days';
+            let shiftMs = 0;
+            if (shiftUnit === 'minutes') shiftMs = shiftVal * 60 * 1000;
+            else if (shiftUnit === 'hours') shiftMs = shiftVal * 3600 * 1000;
+            else if (shiftUnit === 'days') shiftMs = shiftVal * 86400 * 1000;
+            else if (shiftUnit === 'weeks') shiftMs = shiftVal * 7 * 86400 * 1000;
+
+            const shiftSign =
+              cfg.shiftSign || cfg.dynamicDate?.shiftSign || '+';
+            if (shiftSign === '-') {
+              targetTime -= shiftMs;
+            } else {
+              targetTime += shiftMs;
+            }
+          }
+
+          if (targetTime <= Date.now()) {
+            logger.info(
+              `[Automation] Dynamic date ${new Date(targetTime).toISOString()} has already passed. Stopping automation.`
+            );
+            execution.actionsExecuted.push({
+              actionType: 'smart_delay_date_passed',
+              status: 'skipped',
+              nodeId: node.id,
+              executedAt: new Date(),
+              output: {
+                targetDate: new Date(targetTime).toISOString(),
+                reason: 'Dynamic date has already passed. Automation stopped.',
+              },
+            } as any);
+            await execution.save();
+            return { paused: false, stopped: true };
+          }
+
+          resumeAt = new Date(targetTime);
+        } else {
+          // specific date
+          if (!cfg.specificDate) {
+            logger.warn('[Automation] Specific date is not configured for Smart Delay node');
+            return { paused: false, stopped: true };
+          }
+
+          const parsedDate = new Date(cfg.specificDate);
+          if (isNaN(parsedDate.getTime())) {
+            logger.warn(`[Automation] Specific date "${cfg.specificDate}" is invalid`);
+            return { paused: false, stopped: true };
+          }
+
+          if (parsedDate.getTime() <= Date.now()) {
+            logger.info(
+              `[Automation] Specific date ${parsedDate.toISOString()} has already passed. Stopping automation.`
+            );
+            execution.actionsExecuted.push({
+              actionType: 'smart_delay_date_passed',
+              status: 'skipped',
+              nodeId: node.id,
+              executedAt: new Date(),
+              output: {
+                targetDate: parsedDate.toISOString(),
+                reason: 'Specific date has already passed. Automation stopped.',
+              },
+            } as any);
+            await execution.save();
+            return { paused: false, stopped: true };
+          }
+
+          resumeAt = parsedDate;
+        }
+      }
+
+      if (!resumeAt) {
+        logger.warn(`[Automation] Failed to calculate resumeAt for Smart Delay node ${node.id}`);
+        return { paused: false };
+      }
+
+      // Persistently pause execution
+      execution.executionStatus = 'delayed';
+      execution.pausedNodeId = node.id;
+      execution.pausedStepData = {
+        type: 'smart_delay_node',
+        nodeId: node.id,
+        resumeAt,
+        mode,
+        config: cfg,
+        automationId: automation._id.toString(),
+        workspaceId,
+        instagramAccountId,
+        contactId: execution.contactId ? execution.contactId.toString() : undefined,
+        contactIgsid: execution.contactIgsid || recipientIgsid,
+        eventData,
+      };
+
+      execution.actionsExecuted.push({
+        actionType: 'smart_delay_scheduled',
+        status: 'success',
+        nodeId: node.id,
+        executedAt: new Date(),
+        output: {
+          nodeId: node.id,
+          mode,
+          resumeAt: resumeAt.toISOString(),
+          delaySeconds: Math.max(1, Math.round((resumeAt.getTime() - Date.now()) / 1000)),
+        },
+      } as any);
+
+      await execution.save();
+
+      logger.info(
+        `[Automation] Smart Delay scheduled for execution ${execution._id} (node: ${node.id}, resumeAt: ${resumeAt.toISOString()})`
+      );
+
+      return { paused: true };
+    }
+
+    return { paused: false };
+  }
+
+  /**
+   * Helper to execute a node and follow standard outgoing Next Step edges recursively
+   */
+  private async executeNodeAndFollow({
+    node,
+    automation,
+    account,
+    metaApiService,
+    eventData,
+    execution,
+    nodes,
+    edges,
+    visited = new Set<string>(),
+  }: {
+    node: any;
+    automation: IAutomation;
+    account: any;
+    metaApiService: MetaApiService | null;
+    eventData: any;
+    execution: any;
+    nodes: any[];
+    edges: any[];
+    visited?: Set<string>;
+  }): Promise<{ paused?: boolean; stopped?: boolean }> {
+    if (visited.has(node.id)) {
+      return { paused: false };
+    }
+    visited.add(node.id);
+
+    const res = await this.executeNode({
+      node,
+      automation,
+      account,
+      metaApiService,
+      eventData,
+      execution,
+    });
+
+    if (res?.paused) {
+      return { paused: true };
+    }
+
+    if ((res as any)?.contactDeleted || (res as any)?.stopped) {
+      return { paused: false, stopped: true };
+    }
+
+    if ((res as any)?.branched) {
+      return { paused: false };
+    }
+
+    const nextEdges = edges.filter(
+      (e: any) => e.source === node.id && (!e.sourceHandle || e.sourceHandle === 'output')
+    );
+
+    for (const edge of nextEdges) {
+      const nextNode = nodes.find((n: any) => n.id === edge.target);
+      if (nextNode && !visited.has(nextNode.id)) {
+        const nextRes = await this.executeNodeAndFollow({
+          node: nextNode,
+          automation,
+          account,
+          metaApiService,
+          eventData,
+          execution,
+          nodes,
+          edges,
+          visited,
+        });
+        if (nextRes?.paused) return { paused: true };
+        if (nextRes?.stopped) return { paused: false, stopped: true };
+      }
+    }
+
     return { paused: false };
   }
 
@@ -3447,18 +5298,147 @@ export class AutomationService {
     }
   }
 
-  public replaceVariables(text: string, variables: Record<string, any> = {}): string {
-    if (!text) return '';
-    return text.replace(/\{\{\s*([a-zA-Z0-9_ -]+)\s*\}\}/g, (match, varName) => {
-      const trimmed = varName.trim();
-      const key = Object.keys(variables).find(
-        (k) => k.toLowerCase() === trimmed.toLowerCase()
-      );
-      if (key && variables[key] !== undefined && variables[key] !== null) {
-        return String(variables[key]);
+  public buildVariablesMap({
+    contact,
+    eventData = {},
+    execution,
+  }: {
+    contact?: any;
+    eventData?: any;
+    execution?: any;
+  }): Record<string, any> {
+    const vars: Record<string, any> = {
+      ...(eventData?.variables || {}),
+      ...(execution?.collectedData || {}),
+      'contact.id': contact?._id?.toString() || '',
+      'contact.first_name': contact?.firstName || eventData?.userName || '',
+      'contact.last_name': contact?.lastName || '',
+      'contact.full_name': contact?.fullName || contact?.username || eventData?.userName || '',
+      'contact.name': contact?.fullName || contact?.username || eventData?.userName || '',
+      'contact.email': contact?.email || '',
+      'contact.phone': contact?.phone || '',
+      'contact.username': contact?.username || eventData?.contactUsername || '',
+      'contact.instagram_username': contact?.username || eventData?.contactUsername || '',
+      'contact.instagram_id': eventData?.contactIgsid || (contact as any)?.instagramScopedId || '',
+      'First Name': contact?.firstName || eventData?.userName || '',
+      'Last Name': contact?.lastName || '',
+      'Full Name': contact?.fullName || contact?.username || eventData?.userName || '',
+      'Email': contact?.email || '',
+      'Phone': contact?.phone || '',
+      'Contact Id': contact?._id?.toString() || '',
+      'first_name': contact?.firstName || eventData?.userName || '',
+      'last_name': contact?.lastName || '',
+      'full_name': contact?.fullName || contact?.username || eventData?.userName || '',
+      'name': contact?.fullName || contact?.username || eventData?.userName || '',
+      'email': contact?.email || '',
+      'phone': contact?.phone || '',
+      'username': contact?.username || eventData?.contactUsername || '',
+    };
+
+    if (contact?.customFields && typeof contact.customFields === 'object') {
+      for (const [cfK, cfV] of Object.entries(contact.customFields)) {
+        vars[`custom.${cfK}`] = cfV;
+        vars[cfK] = cfV;
+        vars[cfK.toLowerCase()] = cfV;
+        vars[`custom.${cfK.toLowerCase()}`] = cfV;
       }
-      return match;
+    }
+
+    if (execution?.collectedData && typeof execution.collectedData === 'object') {
+      for (const [cdK, cdV] of Object.entries(execution.collectedData)) {
+        vars[`custom.${cdK}`] = cdV;
+        vars[cdK] = cdV;
+        vars[cdK.toLowerCase()] = cdV;
+        vars[`custom.${cdK.toLowerCase()}`] = cdV;
+      }
+    }
+
+    return vars;
+  }
+
+  public resolveVariableValue(valPattern: any, varsMap: Record<string, any> = {}): string {
+    if (valPattern === undefined || valPattern === null) return '';
+    const str = String(valPattern).trim();
+    if (!str) return '';
+
+    const findValue = (rawKey: string): { found: boolean; value: any } => {
+      const k = rawKey.trim();
+      if (!k) return { found: false, value: '' };
+      const lower = k.toLowerCase();
+
+      // 1. Exact match
+      if (k in varsMap && varsMap[k] !== undefined && varsMap[k] !== null) {
+        return { found: true, value: varsMap[k] };
+      }
+
+      // 2. Case-insensitive match
+      for (const [key, val] of Object.entries(varsMap)) {
+        if (key.toLowerCase() === lower && val !== undefined && val !== null) {
+          return { found: true, value: val };
+        }
+      }
+
+      // 3. Strip known prefixes: custom., contact., bot., user.
+      const prefixes = ['custom.', 'contact.', 'bot.', 'user.'];
+      for (const p of prefixes) {
+        if (lower.startsWith(p)) {
+          const sub = lower.substring(p.length);
+          for (const [key, val] of Object.entries(varsMap)) {
+            const keyLower = key.toLowerCase();
+            const cleanKeyLower = prefixes.reduce(
+              (acc, pfx) => (acc.startsWith(pfx) ? acc.substring(pfx.length) : acc),
+              keyLower
+            );
+            if (cleanKeyLower === sub && val !== undefined && val !== null) {
+              return { found: true, value: val };
+            }
+          }
+        }
+      }
+
+      // 4. Try matching with prefixes if rawKey has no prefix
+      for (const p of prefixes) {
+        const prefixed = `${p}${lower}`;
+        for (const [key, val] of Object.entries(varsMap)) {
+          if (key.toLowerCase() === prefixed && val !== undefined && val !== null) {
+            return { found: true, value: val };
+          }
+        }
+      }
+
+      return { found: false, value: '' };
+    };
+
+    // Case A: The string is wrapped entirely in {variable} or {{variable}}
+    // e.g. "{field}", "{{field}}", "{contact.name}", "{{custom.Field}}"
+    const singleVarMatch = str.match(/^\{{1,2}\s*([^{}]+?)\s*\}{1,2}$/);
+    if (singleVarMatch) {
+      const varName = singleVarMatch[1];
+      const res = findValue(varName);
+      if (res.found) {
+        return String(res.value);
+      }
+      return '';
+    }
+
+    // Case B: Direct match without braces e.g. valPattern is "field" or "contact.name"
+    // Only if it doesn't contain spaces (a variable name never has spaces)
+    if (!/\s/.test(str)) {
+      const directMatch = findValue(str);
+      if (directMatch.found) {
+        return String(directMatch.value);
+      }
+    }
+
+    // Case C: Embedded variables within text e.g. "Hello {field}, order #{{order_id}}"
+    return str.replace(/\{{1,2}\s*([^{}]+?)\s*\}{1,2}/g, (match, varName) => {
+      const res = findValue(varName);
+      return res.found ? String(res.value) : '';
     });
+  }
+
+  public replaceVariables(text: string, variables: Record<string, any> = {}): string {
+    return this.resolveVariableValue(text, variables);
   }
 
   public async resumeExecutionFromHandle({
@@ -3554,8 +5534,123 @@ export class AutomationService {
           }
         }
       }
+
+      if (execution && typeof execution.save === 'function') {
+        execution.markModified('actionsExecuted');
+        execution.markModified('collectedData');
+        await execution.save();
+      }
     } catch (err: any) {
       logger.error(`[Automation] Error resuming execution from handle ${sourceHandle}: ${err.message}`);
+    }
+  }
+
+  public async handleButtonClick({
+    workspaceId,
+    instagramAccountId,
+    contactIgsid,
+    payload,
+    buttonTitle,
+    contact,
+    conversation,
+    officialAccountId,
+    sourceEventId,
+  }: {
+    workspaceId: string;
+    instagramAccountId: string;
+    contactIgsid: string;
+    payload: string;
+    buttonTitle?: string;
+    contact?: any;
+    conversation?: any;
+    officialAccountId?: string;
+    sourceEventId?: string;
+  }): Promise<boolean> {
+    try {
+      if (!payload || !contactIgsid) return false;
+      const cleanPayload = payload.trim();
+
+      // Find active automations in this workspace
+      const automations = await Automation.find({
+        workspaceId: new mongoose.Types.ObjectId(workspaceId),
+        status: 'active',
+        $or: [
+          { instagramAccountId: new mongoose.Types.ObjectId(instagramAccountId) },
+          { instagramAccountId: { $exists: false } },
+          { instagramAccountId: null },
+        ],
+      });
+
+      let handled = false;
+
+      for (const auto of automations) {
+        const edges = auto.edges || [];
+
+        // Find edges matching this button payload or button ID
+        const matchingEdges = edges.filter((e: any) => {
+          if (!e.sourceHandle) return false;
+          const sh = e.sourceHandle.trim();
+          return (
+            sh === cleanPayload ||
+            sh === cleanPayload.replace(/^btn_/, '') ||
+            `btn_${sh}` === cleanPayload ||
+            sh.toLowerCase() === cleanPayload.toLowerCase()
+          );
+        });
+
+        if (matchingEdges.length === 0) continue;
+
+        logger.info(
+          `[Automation] Button click "${cleanPayload}" matched ${matchingEdges.length} edge(s) in automation "${auto.name}" (${auto._id})`
+        );
+
+        // Create execution record
+        const execution = new AutomationExecution({
+          workspaceId: auto.workspaceId,
+          automationId: auto._id,
+          instagramAccountId: new mongoose.Types.ObjectId(instagramAccountId),
+          contactId: contact?._id,
+          contactIgsid,
+          sourceEventId,
+          executionStatus: 'running',
+          startedAt: new Date(),
+          triggerEventSummary: `Button Click: ${buttonTitle || cleanPayload}`,
+          actionsExecuted: [],
+        });
+        await execution.save();
+
+        for (const edge of matchingEdges) {
+          await this.resumeExecutionFromHandle({
+            execution,
+            nodeId: edge.source,
+            sourceHandle: edge.sourceHandle,
+            instagramAccountId,
+            eventData: {
+              contactId: contact?._id?.toString(),
+              contactUsername: contact?.username,
+              contactIgsid,
+              conversationId: conversation?._id?.toString(),
+              buttonPayload: cleanPayload,
+              buttonTitle,
+              text: buttonTitle || cleanPayload,
+            },
+          });
+        }
+
+        execution.executionStatus = 'completed';
+        execution.completedAt = new Date();
+        if (execution.startedAt) {
+          execution.durationMs = execution.completedAt.getTime() - execution.startedAt.getTime();
+        }
+        await execution.save();
+
+        handled = true;
+      }
+
+      return handled;
+    } catch (err: any) {
+      logger.error(`[Automation] Error handling button click (${payload}): ${err.message}`);
+      return false;
     }
   }
 
@@ -3967,6 +6062,7 @@ export class AutomationService {
           if (targetFieldName) {
             contact.customFields = contact.customFields || {};
             contact.customFields[targetFieldName] = validValue;
+            contact.customFields[targetFieldName.toLowerCase()] = validValue;
           }
 
           contact.markModified('customFields');
@@ -4031,6 +6127,7 @@ export class AutomationService {
 
       if (targetFieldName) {
         activeExecution.collectedData[targetFieldName] = validValue;
+        activeExecution.collectedData[targetFieldName.toLowerCase()] = validValue;
       }
       if (contact?.fullName) {
         activeExecution.collectedData['contact_name'] = contact.fullName;
@@ -4071,7 +6168,14 @@ export class AutomationService {
         number: activeExecution.collectedData['number'] || '',
         contact_name: contact?.fullName || contact?.username || '',
         username: contact?.username || '',
-        ...(targetFieldName ? { [targetFieldName]: validValue } : {}),
+        ...(targetFieldName
+          ? {
+              [targetFieldName]: validValue,
+              [targetFieldName.toLowerCase()]: validValue,
+              [`custom.${targetFieldName}`]: validValue,
+              [`custom.${targetFieldName.toLowerCase()}`]: validValue,
+            }
+          : {}),
       };
 
       if (activeExecution.pausedNodeId) {

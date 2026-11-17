@@ -6,6 +6,8 @@ export interface ITag extends Document {
   instagramAccountId?: mongoose.Types.ObjectId;
   name: string;
   color: string;
+  contactsCount?: number;
+  contactCount?: number;
   createdAt: Date;
   updatedAt: Date;
 }

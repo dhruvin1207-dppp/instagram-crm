@@ -8,6 +8,7 @@ import {
   Users,
   Shield,
   Layers,
+  Key,
 } from 'lucide-react';
 import { Tabs } from '../../components/ui/Tabs';
 import { ProfileSettings } from './ProfileSettings';
@@ -16,6 +17,7 @@ import { MetaWebhooksSettings } from './MetaWebhooksSettings';
 import { WorkspaceSettings } from './WorkspaceSettings';
 import { TeamSettings } from './TeamSettings';
 import { SecuritySettings } from './SecuritySettings';
+import { ApiKeysSettings } from './ApiKeysSettings';
 
 export const SettingsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -37,6 +39,7 @@ export const SettingsPage: React.FC = () => {
   const tabs = [
     { id: 'accounts', label: 'Instagram Accounts', icon: <Instagram className="w-3.5 h-3.5" /> },
     { id: 'webhooks', label: 'Meta Webhooks', icon: <Webhook className="w-3.5 h-3.5" /> },
+    { id: 'api-keys', label: 'API Keys & Webhooks', icon: <Key className="w-3.5 h-3.5" /> },
     { id: 'profile', label: 'Profile', icon: <User className="w-3.5 h-3.5" /> },
     { id: 'workspace', label: 'Workspace', icon: <Building2 className="w-3.5 h-3.5" /> },
     { id: 'team', label: 'Team Members', icon: <Users className="w-3.5 h-3.5" /> },
@@ -63,6 +66,7 @@ export const SettingsPage: React.FC = () => {
       <div className="pt-2">
         {activeTab === 'accounts' && <InstagramAccountsSettings />}
         {activeTab === 'webhooks' && <MetaWebhooksSettings />}
+        {activeTab === 'api-keys' && <ApiKeysSettings />}
         {activeTab === 'profile' && <ProfileSettings />}
         {activeTab === 'workspace' && <WorkspaceSettings />}
         {activeTab === 'team' && <TeamSettings />}

@@ -9,6 +9,8 @@ router.use(authenticate);
 router.use(requireWorkspace);
 
 router.get('/', customFieldController.getCustomFields);
+router.get('/:id', customFieldController.getCustomFieldById);
+router.post('/evaluate', customFieldController.evaluateCondition);
 router.post('/', customFieldController.createCustomField);
 router.put('/:id', customFieldController.updateCustomField);
 router.delete('/:id', customFieldController.deleteCustomField);

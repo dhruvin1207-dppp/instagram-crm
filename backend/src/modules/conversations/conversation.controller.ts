@@ -107,6 +107,29 @@ export class ConversationController {
       next(error);
     }
   }
+  async clearMessages(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await conversationService.clearConversationMessages(
+        req.workspace!._id.toString(),
+        req.params.id
+      );
+      return sendSuccess(res, result, 'Chat messages cleared successfully');
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async deleteConversation(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await conversationService.deleteConversation(
+        req.workspace!._id.toString(),
+        req.params.id
+      );
+      return sendSuccess(res, result, 'Conversation deleted successfully');
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const conversationController = new ConversationController();

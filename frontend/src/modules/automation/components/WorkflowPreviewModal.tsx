@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Play, RefreshCw, Send, CheckCircle2, Instagram, Bot, ExternalLink } from 'lucide-react';
 import { Node, Edge } from '@xyflow/react';
 import { FlowNodeData } from '../types';
+import { api } from '../../../lib/api';
 
 interface WorkflowPreviewModalProps {
   isOpen: boolean;
@@ -25,10 +26,47 @@ export const WorkflowPreviewModal: React.FC<WorkflowPreviewModalProps> = ({
   >([]);
   const [isRunning, setIsRunning] = useState(false);
   const [testComment, setTestComment] = useState('Can you send me the link please?');
+  const [botFields, setBotFields] = useState<any[]>([]);
+
+  // Fetch bot fields so existing values can be interpolated
+  useEffect(() => {
+    if (!isOpen) return;
+    api
+      .get('/instagram/bot-fields')
+      .then((res) => {
+        const list = res.data?.data || [];
+        setBotFields(Array.isArray(list) ? list : []);
+      })
+      .catch((err) => {
+        console.warn('Could not load bot fields for simulator:', err);
+      });
+  }, [isOpen]);
 
   const runSimulation = () => {
     setIsRunning(true);
     setSimulatedLogs([]);
+
+    // Preload simulated variables with contact defaults and existing bot fields
+    const simulatedVariables: Record<string, any> = {
+      username: 'dhruvin_1207',
+      name: 'Dhruvin Patel',
+      first_name: 'Dhruvin',
+      last_name: 'Patel',
+      'contact.username': 'dhruvin_1207',
+      'contact.first_name': 'Dhruvin',
+      'contact.last_name': 'Patel',
+      'contact.name': 'Dhruvin Patel',
+    };
+
+    botFields.forEach((bf) => {
+      const val = bf.currentValue !== undefined && bf.currentValue !== null ? bf.currentValue : bf.defaultValue;
+      if (val !== undefined && val !== null) {
+        simulatedVariables[bf.name] = val;
+        simulatedVariables[bf.name.toLowerCase()] = val;
+        simulatedVariables[`bot.${bf.name}`] = val;
+        simulatedVariables[`bot.${bf.name.toLowerCase()}`] = val;
+      }
+    });
 
     // 1. Trigger event
     const triggerNode = nodes.find((n) => n.type === 'triggerNode');
@@ -77,22 +115,84 @@ export const WorkflowPreviewModal: React.FC<WorkflowPreviewModalProps> = ({
 
       setTimeout(() => {
         if (targetNode.type === 'instagramNode') {
+          let rawText = data.messageText || '';
+          if (!rawText && data.contentBlocks && data.contentBlocks.length > 0) {
+            const firstText = data.contentBlocks.find((b: any) => b.type === 'text');
+            if (firstText?.text) rawText = firstText.text;
+          }
+          if (!rawText) rawText = 'Hello! Thanks for your comment.';
+
+          // Interpolate variables
+          const replacedText = rawText.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (match, varName) => {
+            const trimmed = varName.trim();
+            const lower = trimmed.toLowerCase();
+
+            const key = Object.keys(simulatedVariables).find((k) => k.toLowerCase() === lower);
+            if (key && simulatedVariables[key] !== undefined && simulatedVariables[key] !== null) {
+              return String(simulatedVariables[key]);
+            }
+
+            if (lower.startsWith('contact.')) {
+              const sub = lower.substring(8);
+              const subKey = Object.keys(simulatedVariables).find((k) => k.toLowerCase() === sub);
+              if (subKey && simulatedVariables[subKey] !== undefined) return String(simulatedVariables[subKey]);
+            } else if (lower.startsWith('bot.')) {
+              const sub = lower.substring(4);
+              const subKey = Object.keys(simulatedVariables).find((k) => k.toLowerCase() === sub);
+              if (subKey && simulatedVariables[subKey] !== undefined) return String(simulatedVariables[subKey]);
+            }
+
+            return match;
+          });
+
           setSimulatedLogs((prev) => [
             ...prev,
             {
               id: `bot_${Date.now()}`,
               sender: 'bot',
-              text: data.messageText || 'Hello! Thanks for your comment.',
+              text: replacedText,
               buttons: data.buttons || [],
             },
           ]);
         } else if (targetNode.type === 'actionNode') {
+          const actionSummaries: string[] = [];
+          (data.actions || []).forEach((a) => {
+            if (a.type === 'set_bot_field') {
+              const fieldName = a.config?.botFieldName || a.config?.name || 'Bot Field';
+              const val = a.config?.value !== undefined && a.config?.value !== '' ? a.config.value : a.value;
+              simulatedVariables[fieldName] = val;
+              simulatedVariables[fieldName.toLowerCase()] = val;
+              simulatedVariables[`bot.${fieldName}`] = val;
+              simulatedVariables[`bot.${fieldName.toLowerCase()}`] = val;
+              actionSummaries.push(`Set Bot Field: ${fieldName} = ${val}`);
+            } else if (a.type === 'set_user_field') {
+              const fName = a.config?.fieldName || a.config?.name || 'User Field';
+              const val = a.config?.value !== undefined && a.config?.value !== '' ? a.config.value : a.value;
+              simulatedVariables[fName] = val;
+              simulatedVariables[fName.toLowerCase()] = val;
+              simulatedVariables[`contact.${fName}`] = val;
+              actionSummaries.push(`Set User Field: ${fName} = ${val}`);
+            } else if (a.type === 'add_tag') {
+              const tags = Array.isArray(a.config?.tags)
+                ? a.config.tags.join(', ')
+                : a.config?.tag || a.value || 'tag';
+              actionSummaries.push(`Add Tag: ${tags}`);
+            } else if (a.type === 'remove_tag') {
+              const tags = Array.isArray(a.config?.tags)
+                ? a.config.tags.join(', ')
+                : a.config?.tag || a.value || 'tag';
+              actionSummaries.push(`Remove Tag: ${tags}`);
+            } else {
+              actionSummaries.push(`${a.type} -> ${a.config?.value || a.value || 'completed'}`);
+            }
+          });
+
           setSimulatedLogs((prev) => [
             ...prev,
             {
               id: `act_${Date.now()}`,
               sender: 'system',
-              text: `🏷️ Action executed: ${(data.actions || []).map((a) => `${a.type} -> ${a.value}`).join(', ')}`,
+              text: `🏷️ Action executed: ${actionSummaries.join(' | ')}`,
             },
           ]);
         } else if (targetNode.type === 'smartDelayNode') {

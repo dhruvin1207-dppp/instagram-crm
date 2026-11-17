@@ -36,6 +36,7 @@ interface InstagramSendMessageConfigProps {
   nodeData: FlowNodeData;
   onUpdate: (updatedData: Partial<FlowNodeData>) => void;
   onClose: () => void;
+  onDelete?: () => void;
   initialEditingButtonId?: string | null;
 }
 
@@ -44,6 +45,7 @@ export const InstagramSendMessageConfig: React.FC<InstagramSendMessageConfigProp
   nodeData,
   onUpdate,
   onClose,
+  onDelete,
   initialEditingButtonId,
 }) => {
   // Title state (e.g. "Send Message #1")
@@ -631,6 +633,17 @@ export const InstagramSendMessageConfig: React.FC<InstagramSendMessageConfigProp
               </div>
             )}
           </div>
+
+          {onDelete && (
+            <button
+              type="button"
+              onClick={onDelete}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors shrink-0 ml-2"
+              title="Delete node"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Main Body */}

@@ -10,7 +10,9 @@ import {
   Shuffle,
   Clock,
   MessageSquareText,
+  MessageCircle,
   X,
+  Filter,
 } from 'lucide-react';
 
 interface ComponentSelectorPanelProps {
@@ -79,6 +81,20 @@ export const ComponentSelectorPanel: React.FC<ComponentSelectorPanelProps> = ({
             <div>
               <p className="text-xs font-bold text-slate-800 dark:text-slate-100">Instagram</p>
               <p className="text-[10px] text-slate-400">Send DM, image, link, buttons</p>
+            </div>
+          </button>
+
+          {/* WhatsApp Template */}
+          <button
+            onClick={() => onSelectComponent('whatsappNode')}
+            className="w-full flex items-center gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 bg-white dark:bg-slate-900 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/20 text-left transition-all group"
+          >
+            <div className="w-7 h-7 rounded-lg bg-emerald-500 flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform shadow-xs">
+              <MessageCircle className="w-3.5 h-3.5 fill-white text-emerald-500" />
+            </div>
+            <div>
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-100">WhatsApp Template</p>
+              <p className="text-[10px] text-slate-400">Send WhatsApp response template</p>
             </div>
           </button>
 
@@ -156,10 +172,10 @@ export const ComponentSelectorPanel: React.FC<ComponentSelectorPanelProps> = ({
           {/* Condition */}
           <button
             onClick={() => onSelectComponent('conditionNode')}
-            className="flex items-center gap-2 p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-600 bg-white dark:bg-slate-900 hover:bg-indigo-50/30 dark:hover:bg-indigo-950/20 text-left transition-all group"
+            className="flex items-center gap-2 p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-teal-400 dark:hover:border-teal-600 bg-white dark:bg-slate-900 hover:bg-teal-50/30 dark:hover:bg-teal-950/20 text-left transition-all group"
           >
-            <div className="w-6 h-6 rounded-md bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-500 shrink-0">
-              <GitFork className="w-3.5 h-3.5" />
+            <div className="w-6 h-6 rounded-md bg-teal-50 dark:bg-teal-950/60 flex items-center justify-center text-teal-600 dark:text-teal-400 shrink-0">
+              <Filter className="w-3.5 h-3.5 fill-teal-600 dark:fill-teal-400" />
             </div>
             <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
               Condition

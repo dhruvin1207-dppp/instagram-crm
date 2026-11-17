@@ -14,7 +14,18 @@ import {
   Film,
 } from 'lucide-react';
 import { ContentBlock } from '../types';
+import { normalizeMediaUrl } from '../../../lib/utils';
 import { api } from '../../../lib/api';
+
+const extractErrorMessage = (err: any, fallback: string): string => {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err;
+  if (typeof err.response?.data?.message === 'string') return err.response.data.message;
+  if (typeof err.response?.data?.error === 'string') return err.response.data.error;
+  if (typeof err.response?.data?.error?.message === 'string') return err.response.data.error.message;
+  if (typeof err.message === 'string') return err.message;
+  return fallback;
+};
 
 interface InstagramVideoConfigProps {
   block: ContentBlock;
@@ -123,6 +134,7 @@ export const InstagramVideoConfig: React.FC<InstagramVideoConfigProps> = ({
 
           setUploadProgress(70);
           const res = await api.post('/automations/upload-media', {
+            file: base64Data,
             media: base64Data,
             mediaType: 'video',
             filename: file.name,
@@ -154,8 +166,7 @@ export const InstagramVideoConfig: React.FC<InstagramVideoConfigProps> = ({
             setUploadProgress(100);
           }
         } catch (err: any) {
-          const msg =
-            err.response?.data?.error || err.message || 'Failed to upload video. Please try again.';
+          const msg = extractErrorMessage(err, 'Failed to upload video. Please try again.');
           setUploadError(msg);
         } finally {
           setIsUploading(false);
@@ -307,8 +318,8 @@ export const InstagramVideoConfig: React.FC<InstagramVideoConfigProps> = ({
             <div className="w-full h-36 bg-black relative flex items-center justify-center">
               <video
                 ref={videoRef}
-                src={block.mediaUrl}
-                poster={block.thumbnailUrl}
+                src={normalizeMediaUrl(block.mediaUrl)}
+                poster={normalizeMediaUrl(block.thumbnailUrl)}
                 controls
                 className="w-full h-full object-contain"
               />

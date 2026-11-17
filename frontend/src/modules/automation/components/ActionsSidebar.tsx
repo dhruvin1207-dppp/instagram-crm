@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   X,
@@ -185,6 +185,60 @@ export const ActionsSidebar: React.FC<ActionsSidebarProps> = ({
     enabled: Boolean(currentWorkspace?.id),
   });
   const teamMembers: any[] = teamMembersData || [];
+
+  // 5. Fetch Contacts for "Remove Tag" (to only show tags that contacts currently have)
+  const [selectedRemoveContactId, setSelectedRemoveContactId] = useState<string>('all');
+  const { data: contactsData } = useQuery<any[]>({
+    queryKey: ['workspace-contacts-tags', currentWorkspace?.id],
+    queryFn: async () => {
+      if (!currentWorkspace?.id) return [];
+      const res = await api.get('/contacts', { params: { limit: 100 } });
+      return res.data?.data || [];
+    },
+    enabled: Boolean(currentWorkspace?.id),
+  });
+  const contacts: any[] = contactsData || [];
+
+  // Extract all unique tags currently assigned to contacts
+  const tagsOnContacts = useMemo(() => {
+    const set = new Set<string>();
+    contacts.forEach((c) => {
+      if (Array.isArray(c.tags)) {
+        c.tags.forEach((t: string) => {
+          if (t && typeof t === 'string' && t.trim()) set.add(t.trim());
+        });
+      }
+    });
+    return Array.from(set);
+  }, [contacts]);
+
+  // If a specific contact is selected, get only that contact's tags
+  const selectedContact = useMemo(() => {
+    if (selectedRemoveContactId === 'all') return null;
+    return contacts.find((c) => c._id === selectedRemoveContactId) || null;
+  }, [contacts, selectedRemoveContactId]);
+
+  const removeAvailableTagNames = useMemo(() => {
+    if (selectedContact) {
+      return (selectedContact.tags || []).filter(Boolean);
+    }
+    // "all": show only tags that contacts actually have in the CRM
+    return tagsOnContacts;
+  }, [selectedContact, tagsOnContacts]);
+
+  // Filter against tags objects for colors, or fallback to TagItem shape
+  const filteredRemoveTags = useMemo(() => {
+    return removeAvailableTagNames
+      .filter((name) => name.toLowerCase().includes(tagSearch.toLowerCase()))
+      .map((name) => {
+        const found = tags.find((t) => t.name.toLowerCase() === name.toLowerCase());
+        return {
+          _id: found?._id || `tag_${name}`,
+          name,
+          color: found?.color || '#EF4444',
+        };
+      });
+  }, [removeAvailableTagNames, tagSearch, tags]);
 
   useEffect(() => {
     setTitleValue(nodeData.title || 'Actions');
@@ -744,6 +798,35 @@ export const ActionsSidebar: React.FC<ActionsSidebarProps> = ({
               </div>
             )}
 
+            {/* Contact Selector to filter tags */}
+            {contacts.length > 0 && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                  <span>Show tags from contact:</span>
+                  {selectedContact && (
+                    <span className="text-[10px] text-blue-600 dark:text-blue-400 font-medium">
+                      {removeAvailableTagNames.length} tag(s) on this contact
+                    </span>
+                  )}
+                </label>
+                <select
+                  value={selectedRemoveContactId}
+                  onChange={(e) => {
+                    setSelectedRemoveContactId(e.target.value);
+                    setTagSearch('');
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer shadow-2xs"
+                >
+                  <option value="all">Active Contacts (Tags in use: {tagsOnContacts.length})</option>
+                  {contacts.map((c) => (
+                    <option key={c._id} value={c._id}>
+                      @{c.username || 'user'} ({(c.tags || []).length} tags)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Searchable Tag Dropdown */}
             <div className="relative">
               <button
@@ -775,8 +858,8 @@ export const ActionsSidebar: React.FC<ActionsSidebarProps> = ({
                   </div>
 
                   <div className="max-h-48 overflow-y-auto space-y-1">
-                    {filteredTags.length > 0 ? (
-                      filteredTags.map((t) => {
+                    {filteredRemoveTags.length > 0 ? (
+                      filteredRemoveTags.map((t) => {
                         const isSelected = currentTags.includes(t.name);
                         return (
                           <div
@@ -791,7 +874,7 @@ export const ActionsSidebar: React.FC<ActionsSidebarProps> = ({
                             <div className="flex items-center gap-2 min-w-0">
                               <span
                                 className="w-2.5 h-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: t.color || '#3B82F6' }}
+                                style={{ backgroundColor: t.color || '#EF4444' }}
                               />
                               <span className="truncate text-xs">{t.name}</span>
                             </div>
@@ -801,7 +884,9 @@ export const ActionsSidebar: React.FC<ActionsSidebarProps> = ({
                       })
                     ) : (
                       <div className="p-3 text-center text-slate-400 text-[11px]">
-                        No matching tags found.
+                        {selectedContact
+                          ? `@${selectedContact.username} does not have any tags.`
+                          : 'No tags currently assigned to contacts.'}
                       </div>
                     )}
                   </div>

@@ -290,6 +290,16 @@ export const ActionNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             {nodeTitle}
           </span>
         </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleDelete}
+            title="Delete action node"
+            className="p-1 rounded text-amber-900/60 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Node Body Content */}

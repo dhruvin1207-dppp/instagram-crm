@@ -90,22 +90,60 @@ export const InboxPage: React.FC = () => {
       queryClient.refetchQueries({ queryKey: ['conversations'] });
     };
 
+    const handleConversationDeletedSocket = (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      queryClient.refetchQueries({ queryKey: ['conversations'] });
+      if (data?.conversationId && selectedConversation?._id === data.conversationId) {
+        setSelectedConversation(null);
+        setSearchParams({});
+        setIsDetailsOpen(false);
+      }
+    };
+
     socket.on('message:received', handleMessageReceived);
     socket.on('conversation:updated', handleConversationUpdated);
+    socket.on('conversation:deleted', handleConversationDeletedSocket);
 
     return () => {
       socket.off('message:received', handleMessageReceived);
       socket.off('conversation:updated', handleConversationUpdated);
+      socket.off('conversation:deleted', handleConversationDeletedSocket);
     };
-  }, [queryClient, currentWorkspace?.id]);
+  }, [queryClient, currentWorkspace?.id, selectedConversation?._id]);
 
   const handleSelectConversation = (conv: Conversation) => {
-    setSelectedConversation(conv);
+    const updatedConv =
+      conv.status === 'unread' || conv.unreadCount > 0
+        ? { ...conv, status: 'open' as const, unreadCount: 0 }
+        : conv;
+    setSelectedConversation(updatedConv);
     setSearchParams({ conversationId: conv._id });
+
+    if (conv.status === 'unread' || conv.unreadCount > 0) {
+      api
+        .patch(`/conversations/${conv._id}`, { status: 'open', unreadCount: 0 })
+        .then((res) => {
+          if (res.data?.data) {
+            handleConversationUpdated(res.data.data);
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleConversationUpdated = (updated: Conversation) => {
     setSelectedConversation(updated);
+    queryClient.invalidateQueries({ queryKey: ['conversations'] });
+  };
+
+  const handleConversationDeleted = (convId: string) => {
+    queryClient.invalidateQueries({ queryKey: ['conversations'] });
+    setSelectedConversation(null);
+    setSearchParams({});
+    setIsDetailsOpen(false);
+  };
+
+  const handleMessagesCleared = () => {
     queryClient.invalidateQueries({ queryKey: ['conversations'] });
   };
 
@@ -154,6 +192,8 @@ export const InboxPage: React.FC = () => {
             conversation={selectedConversation}
             onUpdate={handleConversationUpdated}
             onClose={() => setIsDetailsOpen(false)}
+            onDeleteConversation={handleConversationDeleted}
+            onClearMessages={handleMessagesCleared}
           />
         </div>
       )}

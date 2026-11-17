@@ -26,6 +26,10 @@ router.post('/validate-image-url', automationController.validateImageUrl);
 router.post('/test-dynamic-request', automationController.testDynamicRequest);
 router.get('/dynamic-request-logs', automationController.getDynamicRequestLogs);
 
+// WhatsApp Template endpoints
+router.get('/whatsapp/templates', automationController.getWhatsAppTemplates);
+router.post('/whatsapp/send-template', automationController.sendWhatsAppTemplate);
+
 // Conversion Events routes
 router.get('/conversion-events', automationController.getConversionEvents);
 
@@ -34,14 +38,19 @@ router.get('/executions/:id', automationController.getExecutionById);
 
 // Automation routes
 router.get('/', automationController.getAutomations);
-router.post('/', requireRole('admin'), automationController.create);
+router.post('/bulk-delete', requireRole('member'), automationController.bulkDelete);
+router.post('/bulk-restore', requireRole('member'), automationController.bulkRestore);
+router.delete('/trash', requireRole('member'), automationController.emptyTrash);
+router.post('/', requireRole('member'), automationController.create);
 router.get('/:id', automationController.getById);
-router.patch('/:id', requireRole('admin'), automationController.update);
-router.post('/:id/duplicate', requireRole('admin'), automationController.duplicate);
-router.post('/:id/toggle', requireRole('admin'), automationController.toggle);
-router.post('/:id/restore', requireRole('admin'), automationController.restore);
-router.delete('/:id', requireRole('admin'), automationController.delete);
+router.patch('/:id', requireRole('member'), automationController.update);
+router.post('/:id/duplicate', requireRole('member'), automationController.duplicate);
+router.post('/:id/toggle', requireRole('member'), automationController.toggle);
+router.post('/:id/restore', requireRole('member'), automationController.restore);
+router.delete('/:id', requireRole('member'), automationController.delete);
 router.get('/:id/executions', automationController.getExecutions);
+router.get('/:id/randomizer-stats', automationController.getRandomizerStats);
+router.get('/:id/randomizer-stats/:nodeId', automationController.getRandomizerStats);
 router.post('/:id/execute', automationController.execute);
 router.get('/:id/dependencies', automationController.getDependencies);
 
