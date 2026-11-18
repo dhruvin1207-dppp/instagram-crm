@@ -44,8 +44,8 @@ export function formatDateTime(dateString?: string): string {
 
 /**
  * Normalizes any media/image URL for frontend browser preview.
- * If the URL contains /uploads/, converts it to a local relative path /uploads/...
- * so Vite's proxy loads it directly from the backend without triggering ngrok free browser warnings.
+ * If the URL contains /uploads/, returns either the absolute backend URL
+ * (when VITE_API_URL is configured) or relative /uploads/... for local Vite proxy.
  */
 export function normalizeMediaUrl(rawUrl?: string | null): string {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
@@ -54,7 +54,10 @@ export function normalizeMediaUrl(rawUrl?: string | null): string {
 
   const uploadIndex = trimmed.indexOf('/uploads/');
   if (uploadIndex !== -1) {
-    return trimmed.substring(uploadIndex);
+    const rawBaseUrl = (import.meta.env.VITE_API_URL as string) || '';
+    const backendBase = rawBaseUrl.replace(/\/+$/, '');
+    const relativePath = trimmed.substring(uploadIndex);
+    return backendBase ? `${backendBase}${relativePath}` : relativePath;
   }
 
   return trimmed;

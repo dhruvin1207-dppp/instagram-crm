@@ -8,8 +8,15 @@ export function setApiAuth(token: string | null, workspaceId: string | null) {
   currentWorkspaceId = workspaceId;
 }
 
+// In production or multi-platform deployment (e.g. Vercel + Render),
+// set VITE_API_URL to the backend URL (e.g., https://bak-instagram-crm.onrender.com).
+// If empty, falls back to relative '/api' which works with Vite proxy in local development.
+const rawBaseUrl = (import.meta.env.VITE_API_URL as string) || '';
+export const BACKEND_URL = rawBaseUrl.replace(/\/+$/, '');
+export const API_BASE_URL = BACKEND_URL ? `${BACKEND_URL}/api` : '/api';
+
 export const api = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE_URL,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
@@ -70,7 +77,7 @@ api.interceptors.response.use(
 
       try {
         const refreshResponse = await axios.post(
-          '/api/auth/refresh',
+          `${API_BASE_URL}/auth/refresh`,
           {},
           { withCredentials: true }
         );

@@ -215,7 +215,9 @@ export const ApiKeysSettings: React.FC = () => {
     }
   };
 
-  const postCurlExample = `curl -X POST "http://localhost:5000/api/external/customers" \\
+  const currentBackendUrl = (import.meta.env.VITE_API_URL as string)?.replace(/\/+$/, '') || 'http://localhost:5000';
+
+  const postCurlExample = `curl -X POST "${currentBackendUrl}/api/external/customers" \\
   -H "x-api-key: ${primaryKey}" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -224,10 +226,10 @@ export const ApiKeysSettings: React.FC = () => {
     "phoneNumber": "+14155552671"
   }'`;
 
-  const getCurlExample = `curl -X GET "http://localhost:5000/api/external/customers?userId=usr_998811" \\
+  const getCurlExample = `curl -X GET "${currentBackendUrl}/api/external/customers?userId=usr_998811" \\
   -H "x-api-key: ${primaryKey}"`;
 
-  const getListCurlExample = `curl -X GET "http://localhost:5000/api/external/customers?page=1&limit=20" \\
+  const getListCurlExample = `curl -X GET "${currentBackendUrl}/api/external/customers?page=1&limit=20" \\
   -H "x-api-key: ${primaryKey}"`;
 
   return (
