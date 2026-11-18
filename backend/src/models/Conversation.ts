@@ -10,6 +10,10 @@ export interface IConversation extends Document {
   participantIgsid: string; // The customer's Instagram Scoped ID
   status: ConversationStatus;
   assignedTo?: mongoose.Types.ObjectId;
+  followUpDate?: Date;
+  followUpNotes?: string;
+  followUpStatus?: 'pending' | 'completed' | 'overdue';
+  followUpCompletedAt?: Date;
   lastMessagePreview?: string;
   lastMessageAt: Date;
   lastMessageSender: 'contact' | 'user' | 'system';
@@ -35,6 +39,10 @@ const ConversationSchema = new Schema<IConversation>(
       index: true,
     },
     assignedTo: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+    followUpDate: { type: Date, index: true },
+    followUpNotes: { type: String, trim: true },
+    followUpStatus: { type: String, enum: ['pending', 'completed', 'overdue'], index: true },
+    followUpCompletedAt: { type: Date },
     lastMessagePreview: { type: String, trim: true },
     lastMessageAt: { type: Date, default: Date.now, index: true },
     lastMessageSender: { type: String, enum: ['contact', 'user', 'system'], default: 'contact' },

@@ -12,10 +12,22 @@ export class ContactService {
     tag?: string;
     search?: string;
     status?: string;
+    assignedTo?: string;
+    followUpStatus?: string;
     page?: number;
     limit?: number;
   }) {
-    const { workspaceId, instagramAccountId, tag, search, status, page = 1, limit = 25 } = options;
+    const {
+      workspaceId,
+      instagramAccountId,
+      tag,
+      search,
+      status,
+      assignedTo,
+      followUpStatus,
+      page = 1,
+      limit = 25,
+    } = options;
 
     const query: any = {
       workspaceId: new mongoose.Types.ObjectId(workspaceId),
@@ -33,11 +45,36 @@ export class ContactService {
       query.status = status;
     }
 
+    if (assignedTo) {
+      if (assignedTo === 'unassigned') {
+        query.assignedTo = { $in: [null, undefined] };
+      } else if (mongoose.Types.ObjectId.isValid(assignedTo)) {
+        query.assignedTo = new mongoose.Types.ObjectId(assignedTo);
+      }
+    }
+
+    if (followUpStatus) {
+      if (followUpStatus === 'pending') {
+        query.followUpStatus = 'pending';
+      } else if (followUpStatus === 'completed') {
+        query.followUpStatus = 'completed';
+      } else if (followUpStatus === 'overdue') {
+        query.$or = [
+          { followUpStatus: 'overdue' },
+          { followUpStatus: 'pending', followUpDate: { $lt: new Date() } },
+        ];
+      }
+    }
+
     if (search && search.trim()) {
-      query.$or = [
-        { username: { $regex: search.trim(), $options: 'i' } },
-        { fullName: { $regex: search.trim(), $options: 'i' } },
-      ];
+      const searchRegex = { $regex: search.trim(), $options: 'i' };
+      const searchConditions = [{ username: searchRegex }, { fullName: searchRegex }];
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, { $or: searchConditions }];
+        delete query.$or;
+      } else {
+        query.$or = searchConditions;
+      }
     }
 
     const skip = (page - 1) * limit;
@@ -45,6 +82,7 @@ export class ContactService {
     const [contacts, total] = await Promise.all([
       Contact.find(query)
         .populate('instagramAccountId', 'accountName username')
+        .populate('assignedTo', 'name email avatarUrl')
         .populate('notes.authorId', 'name avatarUrl')
         .sort({ lastInteractionAt: -1 })
         .skip(skip)
@@ -109,7 +147,17 @@ export class ContactService {
   async updateContact(
     workspaceId: string,
     contactId: string,
-    updates: { tags?: string[]; status?: string; fullName?: string; profilePictureUrl?: string }
+    updates: {
+      tags?: string[];
+      status?: string;
+      fullName?: string;
+      profilePictureUrl?: string;
+      assignedTo?: string | null;
+      followUpDate?: Date | string | null;
+      followUpNotes?: string;
+      followUpStatus?: 'pending' | 'completed' | 'overdue' | null;
+      followUpCompletedAt?: Date | string | null;
+    }
   ) {
     const contact = await Contact.findOne({
       _id: contactId,
@@ -123,8 +171,52 @@ export class ContactService {
     if (updates.fullName !== undefined) contact.fullName = updates.fullName;
     if (updates.profilePictureUrl !== undefined) contact.profilePictureUrl = updates.profilePictureUrl;
 
+    const convSyncUpdates: any = {};
+
+    if (updates.assignedTo !== undefined) {
+      contact.assignedTo = updates.assignedTo
+        ? new mongoose.Types.ObjectId(updates.assignedTo)
+        : undefined;
+      convSyncUpdates.assignedTo = contact.assignedTo;
+    }
+
+    if (updates.followUpDate !== undefined) {
+      contact.followUpDate = updates.followUpDate ? new Date(updates.followUpDate) : undefined;
+      convSyncUpdates.followUpDate = contact.followUpDate;
+    }
+
+    if (updates.followUpNotes !== undefined) {
+      contact.followUpNotes = updates.followUpNotes?.trim();
+      convSyncUpdates.followUpNotes = contact.followUpNotes;
+    }
+
+    if (updates.followUpStatus !== undefined) {
+      contact.followUpStatus = updates.followUpStatus || undefined;
+      convSyncUpdates.followUpStatus = contact.followUpStatus;
+    }
+
+    if (updates.followUpCompletedAt !== undefined) {
+      contact.followUpCompletedAt = updates.followUpCompletedAt ? new Date(updates.followUpCompletedAt) : undefined;
+      convSyncUpdates.followUpCompletedAt = contact.followUpCompletedAt;
+    }
+
     await contact.save();
-    return contact;
+
+    // If assignment or follow-up changed, sync to Conversation
+    if (Object.keys(convSyncUpdates).length > 0) {
+      await Conversation.updateMany(
+        { workspaceId: new mongoose.Types.ObjectId(workspaceId), contactId: contact._id },
+        { $set: convSyncUpdates }
+      );
+    }
+
+    const populatedContact = await Contact.findById(contact._id)
+      .populate('instagramAccountId', 'accountName username')
+      .populate('assignedTo', 'name email avatarUrl')
+      .populate('notes.authorId', 'name avatarUrl');
+
+    socketService.emitToWorkspace(workspaceId, 'contact:updated', populatedContact || contact);
+    return populatedContact || contact;
   }
 
   async addTagsToContact(workspaceId: string, contactId: string, tags: string[]): Promise<IContact> {

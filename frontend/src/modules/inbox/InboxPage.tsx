@@ -17,7 +17,7 @@ export const InboxPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
 
-  const { currentWorkspace } = useAuthStore();
+  const { currentWorkspace, user } = useAuthStore();
   const { selectedAccountId } = useAccountStore();
 
   const initialConvId = searchParams.get('conversationId');
@@ -34,13 +34,26 @@ export const InboxPage: React.FC = () => {
     isLoading,
     refetch,
   } = useQuery({
-    queryKey: ['conversations', currentWorkspace?.id, selectedAccountId, filterStatus, searchTerm],
+    queryKey: ['conversations', currentWorkspace?.id, selectedAccountId, filterStatus, searchTerm, user?.id],
     queryFn: async () => {
       const params: any = {
-        status: filterStatus,
-        search: searchTerm || undefined,
         limit: 50,
       };
+
+      if (filterStatus === 'my_leads') {
+        params.assignedTo = user?.id;
+      } else if (filterStatus === 'unassigned') {
+        params.assignedTo = 'unassigned';
+      } else if (filterStatus === 'follow_up') {
+        params.status = 'follow_up';
+      } else if (filterStatus !== 'all') {
+        params.status = filterStatus;
+      }
+
+      if (searchTerm) {
+        params.search = searchTerm.trim();
+      }
+
       if (selectedAccountId !== 'all') {
         params.instagramAccountId = selectedAccountId;
       }

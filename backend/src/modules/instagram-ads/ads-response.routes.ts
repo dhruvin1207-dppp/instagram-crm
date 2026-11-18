@@ -2,11 +2,12 @@ import { Router } from 'express';
 import { adsResponseController } from './ads-response.controller.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requireWorkspace } from '../../middleware/workspace.js';
+import { requirePermission } from '../../middleware/rbac.js';
 
 const router = Router();
 
-// All Ads Responses routes require authenticated user and active workspace context
-router.use(authenticate, requireWorkspace);
+// All Ads Responses routes require authenticated user, active workspace, and ads_responses permission
+router.use(authenticate, requireWorkspace, requirePermission('ads_responses'));
 
 // Dashboard & stats
 router.get('/', adsResponseController.getResponses);

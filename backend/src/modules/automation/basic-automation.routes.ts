@@ -2,11 +2,13 @@ import { Router } from 'express';
 import { basicAutomationController } from './basic-automation.controller.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requireWorkspace } from '../../middleware/workspace.js';
+import { requirePermission } from '../../middleware/rbac.js';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(requireWorkspace);
+router.use(requirePermission('automation'));
 
 // List and pick list
 router.get('/', basicAutomationController.getBasicAutomations);

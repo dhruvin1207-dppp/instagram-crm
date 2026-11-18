@@ -2,10 +2,38 @@ import mongoose, { Schema, Document, Model } from 'mongoose';
 
 export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer';
 
+export const ALL_PERMISSIONS = [
+  'overview',
+  'inbox',
+  'contacts',
+  'engagement',
+  'automation',
+  'ads_responses',
+  'analytics',
+  'settings',
+] as const;
+
+export type PermissionKey = (typeof ALL_PERMISSIONS)[number];
+
+export function getDefaultPermissions(role: WorkspaceRole): string[] {
+  switch (role) {
+    case 'owner':
+    case 'admin':
+      return [...ALL_PERMISSIONS];
+    case 'member':
+      return ['overview', 'inbox', 'contacts', 'engagement', 'automation', 'ads_responses'];
+    case 'viewer':
+      return ['overview', 'inbox', 'analytics'];
+    default:
+      return ['inbox'];
+  }
+}
+
 export interface IWorkspaceMember extends Document {
   workspaceId: mongoose.Types.ObjectId;
   userId: mongoose.Types.ObjectId;
   role: WorkspaceRole;
+  permissions: string[];
   invitedBy?: mongoose.Types.ObjectId;
   status: 'active' | 'invited' | 'suspended';
   createdAt: Date;
@@ -20,6 +48,10 @@ const WorkspaceMemberSchema = new Schema<IWorkspaceMember>(
       type: String,
       enum: ['owner', 'admin', 'member', 'viewer'],
       default: 'member',
+    },
+    permissions: {
+      type: [String],
+      default: ['overview', 'inbox', 'contacts', 'engagement', 'automation', 'ads_responses'],
     },
     invitedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     status: {

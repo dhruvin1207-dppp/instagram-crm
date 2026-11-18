@@ -29,6 +29,9 @@ export const ConversationList: React.FC<ConversationListProps> = ({
 }) => {
   const filterTabs = [
     { id: 'all', label: 'All' },
+    { id: 'my_leads', label: 'My Leads' },
+    { id: 'unassigned', label: 'Unassigned' },
+    { id: 'follow_up', label: 'Follow-Ups' },
     { id: 'unread', label: 'Unread' },
     { id: 'open', label: 'Open' },
     { id: 'resolved', label: 'Resolved' },
@@ -165,10 +168,26 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                   </p>
 
                   {/* Footnote details */}
-                  <div className="flex items-center gap-1.5 mt-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                     <span className="text-[10px] font-medium text-charcoal-400 truncate max-w-[120px]">
                       via @{conv.instagramAccountId?.username}
                     </span>
+                    {conv.assignedTo && (
+                      <span className="text-[10px] bg-slate-100 dark:bg-slate-800 text-charcoal-600 dark:text-slate-300 px-1.5 py-0.5 rounded font-medium truncate max-w-[95px]">
+                        👤 {conv.assignedTo.name}
+                      </span>
+                    )}
+                    {conv.followUpDate && conv.followUpStatus !== 'completed' && (
+                      new Date(conv.followUpDate) < new Date() ? (
+                        <span className="text-[10px] text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 rounded font-bold flex items-center gap-0.5">
+                          <Clock className="w-2.5 h-2.5 text-rose-600" /> Overdue
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-amber-700 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded font-medium flex items-center gap-0.5">
+                          <Clock className="w-2.5 h-2.5 text-amber-600" /> Follow-up
+                        </span>
+                      )
+                    )}
                     {conv.status === 'resolved' && (
                       <span className="text-[10px] text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
                         <CheckCircle2 className="w-2.5 h-2.5" /> Resolved

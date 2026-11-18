@@ -32,6 +32,11 @@ export interface IContact extends Document {
   whatsappOptIn?: boolean;
   whatsappOptInAt?: Date;
   customFields?: Record<string, any>;
+  assignedTo?: mongoose.Types.ObjectId;
+  followUpDate?: Date;
+  followUpNotes?: string;
+  followUpStatus?: 'pending' | 'completed' | 'overdue';
+  followUpCompletedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -71,6 +76,11 @@ const ContactSchema = new Schema<IContact>(
     whatsappOptIn: { type: Boolean, default: false },
     whatsappOptInAt: { type: Date },
     customFields: { type: Schema.Types.Mixed, default: {} },
+    assignedTo: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+    followUpDate: { type: Date, index: true },
+    followUpNotes: { type: String, trim: true },
+    followUpStatus: { type: String, enum: ['pending', 'completed', 'overdue'], index: true },
+    followUpCompletedAt: { type: Date },
   },
   {
     timestamps: true,

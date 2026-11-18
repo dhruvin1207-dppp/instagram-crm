@@ -2,6 +2,7 @@ import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
 import { ProtectedRoute } from './ProtectedRoute';
+import { PermissionRoute } from './PermissionRoute';
 import { LoginPage } from '../modules/auth/LoginPage';
 import { RegisterPage } from '../modules/auth/RegisterPage';
 import { ForgotPasswordPage } from '../modules/auth/ForgotPasswordPage';
@@ -29,14 +30,70 @@ export const AppRoutes: React.FC = () => {
       {/* Protected SaaS App Routes */}
       <Route element={<ProtectedRoute />}>
         <Route element={<AppShell />}>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/inbox" element={<InboxPage />} />
-          <Route path="/contacts" element={<ContactsPage />} />
-          <Route path="/engagement" element={<EngagementPage />} />
-          <Route path="/automation" element={<AutomationPage />} />
-          <Route path="/ads-responses" element={<AdsResponsesPage />} />
-          <Route path="/analytics" element={<AnalyticsPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route
+            path="/"
+            element={
+              <PermissionRoute permission="overview">
+                <DashboardPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/inbox"
+            element={
+              <PermissionRoute permission="inbox">
+                <InboxPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/contacts"
+            element={
+              <PermissionRoute permission="contacts">
+                <ContactsPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/engagement"
+            element={
+              <PermissionRoute permission="engagement">
+                <EngagementPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/automation"
+            element={
+              <PermissionRoute permission="automation">
+                <AutomationPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/ads-responses"
+            element={
+              <PermissionRoute permission="ads_responses">
+                <AdsResponsesPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/analytics"
+            element={
+              <PermissionRoute permission="analytics">
+                <AnalyticsPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/settings"
+            element={
+              <PermissionRoute permission="settings">
+                <SettingsPage />
+              </PermissionRoute>
+            }
+          />
         </Route>
       </Route>
 

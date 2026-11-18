@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { contactService } from './contact.service.js';
 import { sendPaginated, sendSuccess } from '../../utils/response.js';
+import { ForbiddenError } from '../../utils/errors.js';
 
 export class ContactController {
   async getContacts(req: Request, res: Response, next: NextFunction) {
@@ -11,6 +12,8 @@ export class ContactController {
         tag,
         search,
         status,
+        assignedTo,
+        followUpStatus,
         page = '1',
         limit = '25',
       } = req.query;
@@ -21,6 +24,8 @@ export class ContactController {
         tag: tag as string,
         search: search as string,
         status: status as string,
+        assignedTo: assignedTo as string,
+        followUpStatus: followUpStatus as string,
         page: parseInt(page as string, 10),
         limit: parseInt(limit as string, 10),
       });
@@ -45,6 +50,24 @@ export class ContactController {
 
   async update(req: Request, res: Response, next: NextFunction) {
     try {
+      const isOwnerOrAdmin =
+        (req.workspace && req.workspace.ownerId && req.workspace.ownerId.toString() === req.user?._id?.toString()) ||
+        req.membership?.role === 'owner' ||
+        req.membership?.role === 'admin';
+
+      if (req.body.assignedTo !== undefined && !isOwnerOrAdmin) {
+        throw new ForbiddenError('Only workspace admins can assign leads to team members.');
+      }
+
+      if (!isOwnerOrAdmin) {
+        if (req.body.followUpDate !== undefined || req.body.followUpNotes !== undefined) {
+          throw new ForbiddenError('Only workspace admins can schedule or edit follow-up reminders.');
+        }
+        if (req.body.followUpStatus !== undefined && req.body.followUpStatus !== 'completed') {
+          throw new ForbiddenError('Team members can only mark follow-ups as completed.');
+        }
+      }
+
       const contact = await contactService.updateContact(
         req.workspace!._id.toString(),
         req.params.id,

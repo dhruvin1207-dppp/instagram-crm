@@ -1,5 +1,22 @@
 export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer';
 
+export interface ModulePermission {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export const ALL_MODULE_PERMISSIONS: ModulePermission[] = [
+  { id: 'overview', label: 'Overview', description: 'Dashboard metrics, activity & quick stats' },
+  { id: 'inbox', label: 'Inbox', description: 'Instagram Direct Messages, conversations & replies' },
+  { id: 'contacts', label: 'Contacts', description: 'Customer audience, custom fields & tags' },
+  { id: 'engagement', label: 'Engagement', description: 'Comments, story mentions & post interactions' },
+  { id: 'automation', label: 'Automation', description: 'Flow builder, basic automations & sequences' },
+  { id: 'ads_responses', label: 'Ads Responses', description: 'Instagram ads automated replies & rules' },
+  { id: 'analytics', label: 'Analytics', description: 'Performance reports, graphs & metrics' },
+  { id: 'settings', label: 'Settings', description: 'Workspace settings, accounts & integrations' },
+];
+
 export interface User {
   id: string;
   name: string;
@@ -13,6 +30,7 @@ export interface Workspace {
   name: string;
   slug: string;
   role: WorkspaceRole;
+  permissions?: string[];
   timezone?: string;
   accountLimit?: number;
   settings?: {
@@ -29,6 +47,7 @@ export interface WorkspaceMember {
   email: string;
   avatarUrl?: string;
   role: WorkspaceRole;
+  permissions?: string[];
   status: 'active' | 'invited' | 'suspended';
   joinedAt: string;
 }
@@ -114,6 +133,16 @@ export interface Contact {
   whatsappOptIn?: boolean;
   whatsappOptInAt?: string;
   customFields?: Record<string, any>;
+  assignedTo?: {
+    _id: string;
+    name: string;
+    email: string;
+    avatarUrl?: string;
+  };
+  followUpDate?: string;
+  followUpNotes?: string;
+  followUpStatus?: 'pending' | 'completed' | 'overdue';
+  followUpCompletedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -139,6 +168,10 @@ export interface Conversation {
     email: string;
     avatarUrl?: string;
   };
+  followUpDate?: string;
+  followUpNotes?: string;
+  followUpStatus?: 'pending' | 'completed' | 'overdue';
+  followUpCompletedAt?: string;
   lastMessagePreview?: string;
   lastMessageAt: string;
   lastMessageSender: 'contact' | 'user' | 'system';

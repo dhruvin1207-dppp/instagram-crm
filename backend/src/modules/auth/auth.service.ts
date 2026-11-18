@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { User, IUser } from '../../models/User.js';
 import { Workspace } from '../../models/Workspace.js';
-import { WorkspaceMember } from '../../models/WorkspaceMember.js';
+import { WorkspaceMember, getDefaultPermissions } from '../../models/WorkspaceMember.js';
 import { generateAccessToken, generateRefreshToken } from '../../middleware/auth.js';
 import { BadRequestError, ConflictError, NotFoundError, UnauthorizedError } from '../../utils/errors.js';
 import jwt from 'jsonwebtoken';
@@ -88,11 +88,16 @@ export class AuthService {
       .filter((m) => m.workspaceId)
       .map((m) => {
         const ws = m.workspaceId as any;
+        const perms =
+          m.permissions && m.permissions.length > 0
+            ? m.permissions
+            : getDefaultPermissions(m.role);
         return {
           id: ws._id,
           name: ws.name,
           slug: ws.slug,
           role: m.role,
+          permissions: perms,
         };
       });
 
@@ -200,11 +205,16 @@ export class AuthService {
       .filter((m) => m.workspaceId)
       .map((m) => {
         const ws = m.workspaceId as any;
+        const perms =
+          m.permissions && m.permissions.length > 0
+            ? m.permissions
+            : getDefaultPermissions(m.role);
         return {
           id: ws._id,
           name: ws.name,
           slug: ws.slug,
           role: m.role,
+          permissions: perms,
         };
       });
 

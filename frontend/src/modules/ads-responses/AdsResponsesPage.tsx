@@ -31,6 +31,7 @@ import { AdsDetailsPanel } from './components/AdsDetailsPanel';
 export const AdsResponsesPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { currentWorkspace } = useAuthStore();
+  const isAdminOrOwner = currentWorkspace?.role === 'owner' || currentWorkspace?.role === 'admin';
   const { selectedAccountId } = useAccountStore();
 
   // State
@@ -286,7 +287,7 @@ export const AdsResponsesPage: React.FC = () => {
   };
 
   const handleAssignMember = async (userId: string | null) => {
-    if (!selectedItem) return;
+    if (!selectedItem || !isAdminOrOwner) return;
     const res = await api.patch(`/instagram/ads-responses/${selectedItem._id}/assign`, {
       assignedTo: userId,
     });
@@ -483,6 +484,7 @@ export const AdsResponsesPage: React.FC = () => {
               item={selectedItem}
               members={members}
               isLoadingMembers={isLoadingMembers}
+              canAssign={isAdminOrOwner}
               onUpdateStatus={handleUpdateLeadStatus}
               onAssignMember={handleAssignMember}
             />

@@ -51,14 +51,19 @@ export class WorkspaceController {
 
   async inviteMember(req: Request, res: Response, next: NextFunction) {
     try {
-      const { email, role } = req.body;
-      const member = await workspaceService.inviteMember(
+      const { name, email, password, role, permissions } = req.body;
+      const member = await workspaceService.addMember(
         req.workspace!._id.toString(),
         req.user!._id.toString(),
-        email,
-        role || 'member'
+        {
+          name,
+          email,
+          password,
+          role: role || 'member',
+          permissions,
+        }
       );
-      return sendSuccess(res, member, 'Member added successfully', 201);
+      return sendSuccess(res, member, 'Team member added successfully', 201);
     } catch (error) {
       next(error);
     }
@@ -67,9 +72,13 @@ export class WorkspaceController {
   async updateMember(req: Request, res: Response, next: NextFunction) {
     try {
       const { memberId } = req.params;
-      const { role } = req.body;
-      const member = await workspaceService.updateMemberRole(req.workspace!._id.toString(), memberId, role);
-      return sendSuccess(res, member, 'Member role updated successfully');
+      const { role, permissions, password, name } = req.body;
+      const member = await workspaceService.updateMember(
+        req.workspace!._id.toString(),
+        memberId,
+        { role, permissions, password, name }
+      );
+      return sendSuccess(res, member, 'Member updated successfully');
     } catch (error) {
       next(error);
     }

@@ -52,7 +52,9 @@ export class ConversationService {
       if (status === 'unread') {
         query.$or = [{ unreadCount: { $gt: 0 } }, { status: 'unread' }];
       } else if (status === 'unassigned') {
-        query.assignedTo = { $exists: false };
+        query.assignedTo = { $in: [null, undefined] };
+      } else if (status === 'follow_up' || status === 'followup') {
+        query.followUpStatus = 'pending';
       } else if (status === 'resolved' || status === 'closed') {
         query.status = { $in: ['resolved', 'closed'] };
       } else {
@@ -60,8 +62,12 @@ export class ConversationService {
       }
     }
 
-    if (assignedTo && mongoose.Types.ObjectId.isValid(assignedTo)) {
-      query.assignedTo = new mongoose.Types.ObjectId(assignedTo);
+    if (assignedTo) {
+      if (assignedTo === 'unassigned') {
+        query.assignedTo = { $in: [null, undefined] };
+      } else if (mongoose.Types.ObjectId.isValid(assignedTo)) {
+        query.assignedTo = new mongoose.Types.ObjectId(assignedTo);
+      }
     }
 
     // If search is provided, find contacts matching username or fullName
@@ -160,6 +166,10 @@ export class ConversationService {
     updates: {
       status?: ConversationStatus;
       assignedTo?: string | null;
+      followUpDate?: Date | string | null;
+      followUpNotes?: string;
+      followUpStatus?: 'pending' | 'completed' | 'overdue' | null;
+      followUpCompletedAt?: Date | string | null;
       tags?: string[];
       isStarred?: boolean;
       unreadCount?: number;
@@ -177,21 +187,58 @@ export class ConversationService {
     if (updates.isStarred !== undefined) conversation.isStarred = updates.isStarred;
     if (updates.unreadCount !== undefined) conversation.unreadCount = updates.unreadCount;
 
+    const contactSyncUpdates: any = {};
+
     if (updates.assignedTo !== undefined) {
       conversation.assignedTo = updates.assignedTo
         ? new mongoose.Types.ObjectId(updates.assignedTo)
         : undefined;
+      contactSyncUpdates.assignedTo = conversation.assignedTo;
+    }
+
+    if (updates.followUpDate !== undefined) {
+      conversation.followUpDate = updates.followUpDate ? new Date(updates.followUpDate) : undefined;
+      contactSyncUpdates.followUpDate = conversation.followUpDate;
+    }
+
+    if (updates.followUpNotes !== undefined) {
+      conversation.followUpNotes = updates.followUpNotes?.trim();
+      contactSyncUpdates.followUpNotes = conversation.followUpNotes;
+    }
+
+    if (updates.followUpStatus !== undefined) {
+      conversation.followUpStatus = updates.followUpStatus || undefined;
+      contactSyncUpdates.followUpStatus = conversation.followUpStatus;
+    }
+
+    if (updates.followUpCompletedAt !== undefined) {
+      conversation.followUpCompletedAt = updates.followUpCompletedAt ? new Date(updates.followUpCompletedAt) : undefined;
+      contactSyncUpdates.followUpCompletedAt = conversation.followUpCompletedAt;
     }
 
     await conversation.save();
 
+    // Sync to Contact if contactId is set
+    if (conversation.contactId && Object.keys(contactSyncUpdates).length > 0) {
+      await Contact.updateOne(
+        { _id: conversation.contactId, workspaceId: new mongoose.Types.ObjectId(workspaceId) },
+        { $set: contactSyncUpdates }
+      );
+    }
+
     // Invalidate Redis cache so updated status/assignedTo immediately reflects
     redisService.flushInboxCache(workspaceId, conversationId).catch(() => {});
 
-    // Socket update
-    socketService.emitToWorkspace(workspaceId, 'conversation:updated', conversation);
+    // Populate conversation for rich socket event and return
+    const populated = await Conversation.findById(conversation._id)
+      .populate('contactId', 'username fullName profilePictureUrl isVerified tags notes lastInteractionAt assignedTo followUpDate followUpNotes followUpStatus')
+      .populate('instagramAccountId', 'accountName username profilePictureUrl connectionStatus')
+      .populate('assignedTo', 'name email avatarUrl');
 
-    return conversation;
+    // Socket update
+    socketService.emitToWorkspace(workspaceId, 'conversation:updated', populated || conversation);
+
+    return populated || conversation;
   }
 
   async getMessages(workspaceId: string, conversationId: string, page = 1, limit = 50) {

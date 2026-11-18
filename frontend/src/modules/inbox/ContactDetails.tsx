@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   User,
   Tag,
@@ -20,12 +21,18 @@ import {
   Trash2,
   Eraser,
   AlertCircle,
+  UserCheck,
+  UserPlus,
+  Clock,
+  Edit3,
+  AlertTriangle,
 } from 'lucide-react';
-import { Conversation, Contact } from '../../types';
+import { Conversation, Contact, WorkspaceMember } from '../../types';
 import { Avatar } from '../../components/ui/Avatar';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
+import { useAuthStore } from '../../stores/authStore';
 import { api } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 
@@ -58,6 +65,135 @@ export const ContactDetails: React.FC<ContactDetailsProps> = ({
   const [isClearing, setIsClearing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const { currentWorkspace } = useAuthStore();
+  const isAdminOrOwner = currentWorkspace?.role === 'owner' || currentWorkspace?.role === 'admin';
+
+  // Fetch workspace team members
+  const { data: membersData } = useQuery({
+    queryKey: ['workspace-members', currentWorkspace?.id],
+    queryFn: async () => {
+      const res = await api.get(`/workspaces/${currentWorkspace?.id}/members`);
+      return res.data?.data || [];
+    },
+    enabled: Boolean(currentWorkspace?.id),
+  });
+
+  const members: WorkspaceMember[] = membersData || [];
+  const [isAssigning, setIsAssigning] = useState(false);
+
+  // Follow-Up States
+  const [followUpDateInput, setFollowUpDateInput] = useState(
+    conversation.followUpDate
+      ? new Date(new Date(conversation.followUpDate).getTime() - new Date().getTimezoneOffset() * 60000)
+          .toISOString()
+          .slice(0, 16)
+      : ''
+  );
+  const [followUpNoteInput, setFollowUpNoteInput] = useState(conversation.followUpNotes || '');
+  const [isSettingFollowUp, setIsSettingFollowUp] = useState(false);
+  const [isEditingFollowUp, setIsEditingFollowUp] = useState(false);
+
+  useEffect(() => {
+    if (conversation.followUpDate) {
+      setFollowUpDateInput(
+        new Date(new Date(conversation.followUpDate).getTime() - new Date().getTimezoneOffset() * 60000)
+          .toISOString()
+          .slice(0, 16)
+      );
+    } else {
+      setFollowUpDateInput('');
+    }
+    setFollowUpNoteInput(conversation.followUpNotes || '');
+  }, [conversation.followUpDate, conversation.followUpNotes]);
+
+  const handleAssignMember = async (memberUserId: string | null) => {
+    if (!isAdminOrOwner) return;
+    try {
+      setIsAssigning(true);
+      const res = await api.patch(`/conversations/${conversation._id}`, {
+        assignedTo: memberUserId || null,
+      });
+      const updated = res.data?.data;
+      if (updated) {
+        onUpdate(updated);
+      }
+    } catch (err) {
+      console.error('Failed to assign member:', err);
+    } finally {
+      setIsAssigning(false);
+    }
+  };
+
+  const handleSaveFollowUp = async (dateStr: string, noteStr: string) => {
+    if (!isAdminOrOwner) return;
+    try {
+      setIsSettingFollowUp(true);
+      const res = await api.patch(`/conversations/${conversation._id}`, {
+        followUpDate: dateStr ? new Date(dateStr).toISOString() : null,
+        followUpNotes: noteStr.trim(),
+        followUpStatus: dateStr ? 'pending' : null,
+        followUpCompletedAt: null,
+      });
+      const updated = res.data?.data;
+      if (updated) {
+        onUpdate(updated);
+        setIsEditingFollowUp(false);
+      }
+    } catch (err) {
+      console.error('Failed to save follow-up:', err);
+    } finally {
+      setIsSettingFollowUp(false);
+    }
+  };
+
+  const handleMarkFollowUpComplete = async () => {
+    try {
+      setIsSettingFollowUp(true);
+      const res = await api.patch(`/conversations/${conversation._id}`, {
+        followUpStatus: 'completed',
+        followUpCompletedAt: new Date().toISOString(),
+      });
+      const updated = res.data?.data;
+      if (updated) {
+        onUpdate(updated);
+      }
+    } catch (err) {
+      console.error('Failed to mark follow-up completed:', err);
+    } finally {
+      setIsSettingFollowUp(false);
+    }
+  };
+
+  const handleClearFollowUp = async () => {
+    if (!isAdminOrOwner) return;
+    try {
+      setIsSettingFollowUp(true);
+      const res = await api.patch(`/conversations/${conversation._id}`, {
+        followUpDate: null,
+        followUpNotes: '',
+        followUpStatus: null,
+        followUpCompletedAt: null,
+      });
+      const updated = res.data?.data;
+      if (updated) {
+        onUpdate(updated);
+        setFollowUpDateInput('');
+        setFollowUpNoteInput('');
+        setIsEditingFollowUp(false);
+      }
+    } catch (err) {
+      console.error('Failed to clear follow-up:', err);
+    } finally {
+      setIsSettingFollowUp(false);
+    }
+  };
+
+  const setPresetFollowUp = (offsetHours: number) => {
+    const d = new Date(Date.now() + offsetHours * 3600 * 1000);
+    const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    setFollowUpDateInput(localIso);
+  };
 
   useEffect(() => {
     setTags(conversation.contactId?.tags || []);
@@ -377,6 +513,270 @@ export const ContactDetails: React.FC<ContactDetailsProps> = ({
         </div>
 
       <div className="p-5 space-y-6">
+        {/* 1. Assigned Team Member */}
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <h4 className="text-[11px] font-bold text-charcoal-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-brand-pink" />
+              Assigned Team Member
+            </h4>
+            {isAssigning && <span className="text-[10px] text-brand-pink animate-pulse">Updating...</span>}
+          </div>
+
+          <div className="bg-gray-50 dark:bg-slate-800/60 rounded-xl p-3 border border-charcoal-200/60 dark:border-slate-700 space-y-2.5">
+            <div className="flex items-center gap-2.5">
+              {conversation.assignedTo ? (
+                <>
+                  <Avatar
+                    src={conversation.assignedTo.avatarUrl}
+                    name={conversation.assignedTo.name}
+                    size="sm"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-charcoal-900 dark:text-white truncate">
+                      {conversation.assignedTo.name}
+                    </p>
+                    <p className="text-[10px] text-charcoal-500 dark:text-slate-400 truncate">
+                      {conversation.assignedTo.email}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <div className="flex items-center gap-2 text-xs text-charcoal-500 dark:text-slate-400 flex-1">
+                  <div className="w-7 h-7 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-slate-500">
+                    <UserPlus className="w-3.5 h-3.5" />
+                  </div>
+                  <span>Lead is currently unassigned</span>
+                </div>
+              )}
+            </div>
+
+            {/* Quick Assign Dropdown - Accessible ONLY by Workspace Admin / Owner */}
+            {isAdminOrOwner ? (
+              <div>
+                <label className="text-[10px] font-semibold text-charcoal-400 block mb-1">
+                  Assign to Teammate:
+                </label>
+                <select
+                  value={conversation.assignedTo?._id || conversation.assignedTo?.id || ''}
+                  onChange={(e) => handleAssignMember(e.target.value || null)}
+                  disabled={isAssigning}
+                  className="w-full bg-white dark:bg-slate-900 border border-charcoal-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-charcoal-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-pink"
+                >
+                  <option value="">⚪ Unassigned</option>
+                  {members.map((m) => (
+                    <option key={m.id || m.userId} value={m.userId}>
+                      👤 {m.name} ({m.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="pt-1 flex items-center justify-between text-[11px] text-charcoal-500 dark:text-slate-400 bg-white/60 dark:bg-slate-900/40 p-2 rounded-lg border border-charcoal-100 dark:border-slate-800">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <Shield className="w-3.5 h-3.5 text-charcoal-400" />
+                  Assigned Lead:
+                </span>
+                <span className="font-semibold text-charcoal-800 dark:text-slate-200">
+                  {conversation.assignedTo ? conversation.assignedTo.name : 'Unassigned'}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 2. Follow-Up & Reminder */}
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <h4 className="text-[11px] font-bold text-charcoal-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-brand-pink" />
+              Follow-Up & Reminder
+            </h4>
+            {isAdminOrOwner && conversation.followUpDate && !isEditingFollowUp && (
+              <button
+                type="button"
+                onClick={() => setIsEditingFollowUp(true)}
+                className="text-[11px] text-brand-pink hover:underline font-semibold flex items-center gap-1"
+              >
+                <Edit3 className="w-3 h-3" /> Edit
+              </button>
+            )}
+          </div>
+
+          <div className="bg-gray-50 dark:bg-slate-800/60 rounded-xl p-3 border border-charcoal-200/60 dark:border-slate-700 space-y-2.5 text-xs">
+            {conversation.followUpDate && !isEditingFollowUp ? (
+              // Active Follow-Up Card
+              <div className="space-y-2.5">
+                {conversation.followUpStatus === 'completed' ? (
+                  <div className="flex items-center gap-2 p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-xs">Follow-Up Completed</span>
+                      {conversation.followUpCompletedAt && (
+                        <span className="text-[10px] block opacity-80">
+                          {formatDateTime(conversation.followUpCompletedAt)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : new Date(conversation.followUpDate) < new Date() ? (
+                  <div className="flex items-center gap-2 p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-900/40">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-xs">Follow-Up Overdue!</span>
+                      <span className="text-[10px] block text-rose-600 dark:text-rose-400 font-medium">
+                        Due: {formatDateTime(conversation.followUpDate)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/40">
+                    <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-xs">Follow-Up Scheduled</span>
+                      <span className="text-[10px] block text-amber-700 dark:text-amber-400 font-medium">
+                        Due: {formatDateTime(conversation.followUpDate)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {conversation.followUpNotes && (
+                  <div className="p-2 bg-white dark:bg-slate-900 rounded-lg border border-charcoal-100 dark:border-slate-800 text-[11px] text-charcoal-700 dark:text-slate-300">
+                    <span className="font-bold block text-charcoal-400 text-[10px]">Follow-up Note:</span>
+                    {conversation.followUpNotes}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  {conversation.followUpStatus !== 'completed' && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="flex-1 text-xs"
+                      isLoading={isSettingFollowUp}
+                      onClick={handleMarkFollowUpComplete}
+                      leftIcon={<Check className="w-3.5 h-3.5" />}
+                    >
+                      Mark Done
+                    </Button>
+                  )}
+                  {isAdminOrOwner && (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="text-xs"
+                        onClick={() => setIsEditingFollowUp(true)}
+                      >
+                        Reschedule
+                      </Button>
+                      <button
+                        type="button"
+                        onClick={handleClearFollowUp}
+                        className="p-1.5 text-charcoal-400 hover:text-rose-600 transition-colors"
+                        title="Remove follow-up"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : isAdminOrOwner ? (
+              // Follow-Up Scheduling Form (Admin / Owner Only)
+              <div className="space-y-2">
+                {/* Quick Preset Buttons */}
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setPresetFollowUp(1)}
+                    className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-charcoal-200 dark:border-slate-700 text-[10px] font-medium text-charcoal-600 dark:text-slate-300 hover:border-brand-pink transition-colors"
+                  >
+                    +1 Hour
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetFollowUp(24)}
+                    className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-charcoal-200 dark:border-slate-700 text-[10px] font-medium text-charcoal-600 dark:text-slate-300 hover:border-brand-pink transition-colors"
+                  >
+                    Tomorrow
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetFollowUp(48)}
+                    className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-charcoal-200 dark:border-slate-700 text-[10px] font-medium text-charcoal-600 dark:text-slate-300 hover:border-brand-pink transition-colors"
+                  >
+                    In 2 Days
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetFollowUp(168)}
+                    className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-charcoal-200 dark:border-slate-700 text-[10px] font-medium text-charcoal-600 dark:text-slate-300 hover:border-brand-pink transition-colors"
+                  >
+                    Next Week
+                  </button>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-semibold text-charcoal-400 block mb-0.5">
+                    Date & Time:
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={followUpDateInput}
+                    onChange={(e) => setFollowUpDateInput(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-charcoal-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-charcoal-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-brand-pink"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-semibold text-charcoal-400 block mb-0.5">
+                    Follow-Up Goal / Note:
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Call to finalize order, check payment..."
+                    value={followUpNoteInput}
+                    onChange={(e) => setFollowUpNoteInput(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-charcoal-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-charcoal-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-brand-pink"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <Button
+                    variant="brand"
+                    size="sm"
+                    className="flex-1 text-xs"
+                    disabled={!followUpDateInput || isSettingFollowUp}
+                    isLoading={isSettingFollowUp}
+                    onClick={() => handleSaveFollowUp(followUpDateInput, followUpNoteInput)}
+                    leftIcon={<Calendar className="w-3.5 h-3.5" />}
+                  >
+                    Save Follow-Up
+                  </Button>
+                  {isEditingFollowUp && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="text-xs"
+                      onClick={() => setIsEditingFollowUp(false)}
+                    >
+                      Cancel
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              // Team Member view when no follow-up is scheduled
+              <div className="py-2.5 text-center text-xs text-charcoal-400 dark:text-slate-500">
+                <Clock className="w-4 h-4 mx-auto mb-1 opacity-50" />
+                <span>No active follow-up scheduled</span>
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* Meta / Account Metadata */}
         <div>
           <h4 className="text-[11px] font-bold text-charcoal-400 dark:text-slate-500 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Instagram, Lock, Mail, ArrowRight, Sparkles } from 'lucide-react';
 import { useAuthStore } from '../../stores/authStore';
+import { getFirstPermittedPath } from '../../lib/permissions';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { api } from '../../lib/api';
@@ -24,7 +25,9 @@ export const LoginPage: React.FC = () => {
       const response = await api.post('/auth/login', { email, password });
       const { user, workspaces, currentWorkspace, accessToken } = response.data.data;
       setAuth(user, accessToken, workspaces, currentWorkspace);
-      navigate('/');
+      const activeWs = currentWorkspace || workspaces[0];
+      const destination = getFirstPermittedPath(activeWs);
+      navigate(destination);
     } catch (err: any) {
       setError(err.response?.data?.message || 'Login failed. Please check your credentials.');
     } finally {

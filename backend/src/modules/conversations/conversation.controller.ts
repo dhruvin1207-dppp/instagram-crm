@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { conversationService } from './conversation.service.js';
 import { sendPaginated, sendSuccess } from '../../utils/response.js';
+import { ForbiddenError } from '../../utils/errors.js';
 
 export class ConversationController {
   async getConversations(req: Request, res: Response, next: NextFunction) {
@@ -51,6 +52,24 @@ export class ConversationController {
 
   async update(req: Request, res: Response, next: NextFunction) {
     try {
+      const isOwnerOrAdmin =
+        (req.workspace && req.workspace.ownerId && req.workspace.ownerId.toString() === req.user?._id?.toString()) ||
+        req.membership?.role === 'owner' ||
+        req.membership?.role === 'admin';
+
+      if (req.body.assignedTo !== undefined && !isOwnerOrAdmin) {
+        throw new ForbiddenError('Only workspace admins can assign leads to team members.');
+      }
+
+      if (!isOwnerOrAdmin) {
+        if (req.body.followUpDate !== undefined || req.body.followUpNotes !== undefined) {
+          throw new ForbiddenError('Only workspace admins can schedule or edit follow-up reminders.');
+        }
+        if (req.body.followUpStatus !== undefined && req.body.followUpStatus !== 'completed') {
+          throw new ForbiddenError('Team members can only mark follow-ups as completed.');
+        }
+      }
+
       const conversation = await conversationService.updateConversation(
         req.workspace!._id.toString(),
         req.params.id,

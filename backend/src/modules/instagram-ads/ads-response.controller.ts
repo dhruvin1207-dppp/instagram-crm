@@ -3,6 +3,7 @@ import { adsResponseService } from './ads-response.service.js';
 import { instagramAdsReplyService } from './instagram-ads-reply.service.js';
 import { instagramAdSyncService } from './instagram-ad-sync.service.js';
 import { sendSuccess } from '../../utils/response.js';
+import { ForbiddenError } from '../../utils/errors.js';
 
 export class AdsResponseController {
   async getResponses(req: Request, res: Response, next: NextFunction) {
@@ -82,6 +83,15 @@ export class AdsResponseController {
 
   async assign(req: Request, res: Response, next: NextFunction) {
     try {
+      const isOwnerOrAdmin =
+        (req.workspace && req.workspace.ownerId && req.workspace.ownerId.toString() === req.user?._id?.toString()) ||
+        req.membership?.role === 'owner' ||
+        req.membership?.role === 'admin';
+
+      if (!isOwnerOrAdmin) {
+        throw new ForbiddenError('Only workspace admins can assign leads to team members.');
+      }
+
       const workspaceId = req.workspace!._id.toString();
       const { id } = req.params;
       const { assignedTo } = req.body;

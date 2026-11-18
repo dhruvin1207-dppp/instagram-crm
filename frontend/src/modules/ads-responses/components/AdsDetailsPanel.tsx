@@ -41,6 +41,7 @@ interface AdsDetailsPanelProps {
   item: InstagramAdResponseItem;
   members?: MemberItem[];
   isLoadingMembers?: boolean;
+  canAssign?: boolean;
   onUpdateStatus: (status: AdLeadStatus) => Promise<void>;
   onAssignMember: (userId: string | null) => Promise<void>;
 }
@@ -49,6 +50,7 @@ export const AdsDetailsPanel: React.FC<AdsDetailsPanelProps> = ({
   item,
   members = [],
   isLoadingMembers = false,
+  canAssign = true,
   onUpdateStatus,
   onAssignMember,
 }) => {
@@ -262,31 +264,44 @@ export const AdsDetailsPanel: React.FC<AdsDetailsPanelProps> = ({
 
           {/* Team Assignment Select */}
           <div className="space-y-1">
-            <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Assigned Team Member
-            </label>
-            <div className="relative">
-              <select
-                value={item.assignedTo?._id || item.assignedTo?.id || item.assignedTo || 'unassigned'}
-                onChange={handleAssignChange}
-                disabled={isAssigning || isLoadingMembers}
-                className="w-full appearance-none px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
-              >
-                <option value="unassigned">Unassigned</option>
-                {members.map((m: any) => {
-                  const mId = m.userId?._id || m.userId || m._id || m.id || m.user?._id;
-                  const mName = m.name || (m.user ? `${m.user.firstName || ''} ${m.user.lastName || ''}`.trim() : '') || 'Member';
-                  const mEmail = m.email || m.user?.email || '';
-                  if (!mId) return null;
-                  return (
-                    <option key={mId} value={mId}>
-                      {mName} {mEmail ? `(${mEmail})` : ''}
-                    </option>
-                  );
-                })}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Assigned Team Member
+              </label>
+              {!canAssign && (
+                <span className="text-[10px] text-slate-400">Managed by Admin</span>
+              )}
             </div>
+            {canAssign ? (
+              <div className="relative">
+                <select
+                  value={item.assignedTo?._id || item.assignedTo?.id || item.assignedTo || 'unassigned'}
+                  onChange={handleAssignChange}
+                  disabled={isAssigning || isLoadingMembers}
+                  className="w-full appearance-none px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
+                >
+                  <option value="unassigned">Unassigned</option>
+                  {members.map((m: any) => {
+                    const mId = m.userId?._id || m.userId || m._id || m.id || m.user?._id;
+                    const mName = m.name || (m.user ? `${m.user.firstName || ''} ${m.user.lastName || ''}`.trim() : '') || 'Member';
+                    const mEmail = m.email || m.user?.email || '';
+                    if (!mId) return null;
+                    return (
+                      <option key={mId} value={mId}>
+                        {mName} {mEmail ? `(${mEmail})` : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              </div>
+            ) : (
+              <div className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200">
+                {item.assignedTo?.name || item.assignedTo?.firstName
+                  ? `👤 ${item.assignedTo.name || `${item.assignedTo.firstName} ${item.assignedTo.lastName || ''}`}`
+                  : '⚪ Unassigned'}
+              </div>
+            )}
           </div>
         </div>
 

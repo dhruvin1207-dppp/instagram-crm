@@ -17,6 +17,7 @@ import {
 import { useUiStore } from '../../stores/uiStore';
 import { useAuthStore } from '../../stores/authStore';
 import { cn } from '../../lib/utils';
+import { hasPermission } from '../../lib/permissions';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 
@@ -51,15 +52,17 @@ export const Sidebar: React.FC = () => {
   const pendingAdsCount = adsStatsData?.pendingReplies || 0;
 
   const navItems = [
-    { label: 'Overview', to: '/', icon: LayoutDashboard },
-    { label: 'Inbox', to: '/inbox', icon: MessageSquare, badge: unreadMessagesCount },
-    { label: 'Contacts', to: '/contacts', icon: Users },
-    { label: 'Engagement', to: '/engagement', icon: HeartHandshake },
-    { label: 'Automation', to: '/automation', icon: Workflow },
-    { label: 'Ads Responses', to: '/ads-responses', icon: Megaphone, badge: pendingAdsCount },
-    { label: 'Analytics', to: '/analytics', icon: BarChart3 },
-    { label: 'Settings', to: '/settings', icon: Settings },
+    { id: 'overview', label: 'Overview', to: '/', icon: LayoutDashboard },
+    { id: 'inbox', label: 'Inbox', to: '/inbox', icon: MessageSquare, badge: unreadMessagesCount },
+    { id: 'contacts', label: 'Contacts', to: '/contacts', icon: Users },
+    { id: 'engagement', label: 'Engagement', to: '/engagement', icon: HeartHandshake },
+    { id: 'automation', label: 'Automation', to: '/automation', icon: Workflow },
+    { id: 'ads_responses', label: 'Ads Responses', to: '/ads-responses', icon: Megaphone, badge: pendingAdsCount },
+    { id: 'analytics', label: 'Analytics', to: '/analytics', icon: BarChart3 },
+    { id: 'settings', label: 'Settings', to: '/settings', icon: Settings },
   ];
+
+  const visibleNavItems = navItems.filter((item) => hasPermission(currentWorkspace, item.id));
 
   return (
     <aside
@@ -101,7 +104,7 @@ export const Sidebar: React.FC = () => {
 
       {/* Navigation Links */}
       <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
-        {navItems.map((item) => {
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink

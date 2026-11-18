@@ -2,11 +2,13 @@ import { Router } from 'express';
 import { contactController } from './contact.controller.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requireWorkspace } from '../../middleware/workspace.js';
+import { requirePermission } from '../../middleware/rbac.js';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(requireWorkspace);
+router.use(requirePermission('contacts'));
 
 router.get('/export/csv', contactController.exportCsv);
 router.get('/stats/messaging-window', contactController.getMessagingWindowStats);

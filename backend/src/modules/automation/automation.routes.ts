@@ -2,12 +2,13 @@ import { Router } from 'express';
 import { automationController } from './automation.controller.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requireWorkspace } from '../../middleware/workspace.js';
-import { requireRole } from '../../middleware/rbac.js';
+import { requireRole, requirePermission } from '../../middleware/rbac.js';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(requireWorkspace);
+router.use(requirePermission('automation'));
 
 // Folder routes
 router.get('/folders', automationController.getFolders);
