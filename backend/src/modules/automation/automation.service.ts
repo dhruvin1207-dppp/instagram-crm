@@ -1910,7 +1910,7 @@ export class AutomationService {
         instagramMessageId: mid,
         messageType,
         text,
-        attachments: attachment.url ? [attachment] : [],
+        attachments: (attachment.url || attachment.type === 'template') ? [attachment] : [],
         deliveryStatus: success ? 'delivered' : 'failed',
         sentAt: new Date(),
       });
@@ -2179,14 +2179,32 @@ export class AutomationService {
 
                 if (metaApiService) {
                   try {
-                    const templateRes = await metaApiService.sendGenericTemplate(
-                      account.instagramAccountId,
-                      recipientIgsid,
-                      elements
-                    );
+                    const templateRes =
+                      eventData.commentId && i === 0
+                        ? await metaApiService
+                            .sendPrivateReplyTemplateToComment(
+                              account.instagramAccountId,
+                              eventData.commentId,
+                              elements
+                            )
+                            .catch(async (privErr: any) => {
+                              logger.warn(
+                                `[Automation] Private reply card template failed (${privErr.message}), trying IGSID Generic Template`
+                              );
+                              return metaApiService.sendGenericTemplate(
+                                account.instagramAccountId,
+                                recipientIgsid,
+                                elements
+                              );
+                            })
+                        : await metaApiService.sendGenericTemplate(
+                            account.instagramAccountId,
+                            recipientIgsid,
+                            elements
+                          );
                     cardSendSuccess = true;
                     cardSentMid = templateRes.message_id;
-                    logger.info(`[Automation] Generic Template successfully sent via IGSID: ${cardSentMid}`);
+                    logger.info(`[Automation] Generic Template successfully sent: ${cardSentMid}`);
                   } catch (tplErr: any) {
                     logger.error(`[Automation] Generic Template failed: ${tplErr.message}. Attempting image + text fallback.`);
                     // Fallback: Send first image + text with buttons
@@ -2535,59 +2553,94 @@ export class AutomationService {
             let sentMid: string | undefined;
 
             if (metaApiService) {
-              if (eventData.commentId && i === 0) {
-                try {
-                  // For comment private replies, Meta only accepts text; append button links if present
-                  let commentReplyText = effectiveText;
-                  for (const fb of formattedButtons) {
-                    if (fb.type === 'web_url') {
-                      commentReplyText += `\n\n${fb.title}: ${fb.url}`;
-                    }
+              let quickReplies: Array<{ title: string; payload: string }> | undefined;
+              if (hasReply) {
+                const dcConfig = block.config || {};
+                const replyType = dcConfig.replyType || 'Text';
+                if (
+                  (replyType === 'Multiple Choice' || replyType === 'multiple_choice') &&
+                  dcConfig.options &&
+                  dcConfig.options.length > 0
+                ) {
+                  const qrList: Array<{ title: string; payload: string }> = dcConfig.options.map((opt: any) => ({
+                    title: opt.label,
+                    payload: opt.id || opt.label,
+                  }));
+                  if (dcConfig.skipButtonText) {
+                    qrList.push({ title: dcConfig.skipButtonText, payload: '__skip__' });
                   }
-                  const res = await metaApiService.sendPrivateReplyToComment(
-                    account.instagramAccountId,
-                    eventData.commentId,
-                    commentReplyText
-                  );
-                  sendSuccess = true;
-                  sentMid = res.message_id;
-                  logger.info(`[Automation] Private reply DM successfully sent via comment_id: ${sentMid}`);
-                } catch (privErr: any) {
-                  logger.warn(`[Automation] Private reply failed: ${privErr.message}, trying DM`);
+                  quickReplies = qrList;
+                } else {
+                  const qrList: Array<{ title: string; payload: string }> = [];
+                  if ((replyType === 'Date' || replyType === 'Date and time') && dcConfig.buttonText) {
+                    qrList.push({ title: dcConfig.buttonText, payload: '__select_date__' });
+                  }
+                  if (dcConfig.skipButtonText) {
+                    qrList.push({ title: dcConfig.skipButtonText, payload: '__skip__' });
+                  }
+                  if (qrList.length > 0) quickReplies = qrList;
+                }
+              } else if (Array.isArray(block.quickReplies) && block.quickReplies.length > 0) {
+                quickReplies = block.quickReplies.slice(0, 13).map((qr: any) => ({
+                  title: (qr.title || 'Option').substring(0, 20),
+                  payload: `btn_${qr.id || qr.title}`,
+                }));
+              }
+
+              if (eventData.commentId && i === 0) {
+                if (formattedButtons.length > 0) {
+                  try {
+                    const tplTitle = effectiveText.substring(0, 80) || ' ';
+                    const tplSubtitle =
+                      effectiveText.length > 80 ? effectiveText.substring(80, 160) : undefined;
+                    const res = await metaApiService
+                      .sendPrivateReplyTemplateToComment(
+                        account.instagramAccountId,
+                        eventData.commentId,
+                        [
+                          {
+                            title: tplTitle,
+                            subtitle: tplSubtitle,
+                            buttons: formattedButtons,
+                          },
+                        ]
+                      )
+                      .catch(() =>
+                        metaApiService.sendPrivateReplyButtonTemplateToComment(
+                          account.instagramAccountId,
+                          eventData.commentId,
+                          effectiveText,
+                          formattedButtons
+                        )
+                      );
+                    sendSuccess = true;
+                    sentMid = res.message_id;
+                    logger.info(
+                      `[Automation] Private reply template with ${formattedButtons.length} button(s) sent via comment_id: ${sentMid}`
+                    );
+                  } catch (privTplErr: any) {
+                    logger.warn(
+                      `[Automation] Private reply template failed (${privTplErr.message}), trying IGSID DM before text fallback`
+                    );
+                  }
+                } else {
+                  try {
+                    const res = await metaApiService.sendPrivateReplyToComment(
+                      account.instagramAccountId,
+                      eventData.commentId,
+                      effectiveText
+                    );
+                    sendSuccess = true;
+                    sentMid = res.message_id;
+                    logger.info(`[Automation] Private reply DM successfully sent via comment_id: ${sentMid}`);
+                  } catch (privErr: any) {
+                    logger.warn(`[Automation] Private reply failed: ${privErr.message}, trying DM`);
+                  }
                 }
               }
 
               if (!sendSuccess && recipientIgsid && recipientIgsid !== 'unknown') {
                 try {
-                  let quickReplies: Array<{ title: string; payload: string }> | undefined;
-                  if (hasReply) {
-                    const dcConfig = block.config || {};
-                    const replyType = dcConfig.replyType || 'Text';
-                    if (
-                      (replyType === 'Multiple Choice' || replyType === 'multiple_choice') &&
-                      dcConfig.options &&
-                      dcConfig.options.length > 0
-                    ) {
-                      const qrList: Array<{ title: string; payload: string }> = dcConfig.options.map((opt: any) => ({
-                        title: opt.label,
-                        payload: opt.id || opt.label,
-                      }));
-                      if (dcConfig.skipButtonText) {
-                        qrList.push({ title: dcConfig.skipButtonText, payload: '__skip__' });
-                      }
-                      quickReplies = qrList;
-                    } else {
-                      const qrList: Array<{ title: string; payload: string }> = [];
-                      if ((replyType === 'Date' || replyType === 'Date and time') && dcConfig.buttonText) {
-                        qrList.push({ title: dcConfig.buttonText, payload: '__select_date__' });
-                      }
-                      if (dcConfig.skipButtonText) {
-                        qrList.push({ title: dcConfig.skipButtonText, payload: '__skip__' });
-                      }
-                      if (qrList.length > 0) quickReplies = qrList;
-                    }
-                  }
-
                   // 1. If buttons are defined and no quick replies, send as an interactive Generic Template card
                   if (formattedButtons.length > 0 && (!quickReplies || quickReplies.length === 0)) {
                     try {
@@ -2653,6 +2706,30 @@ export class AutomationService {
                   }
                 } catch (dmErr: any) {
                   logger.error(`[Automation] Text DM failed: ${dmErr.message}`);
+                }
+              }
+
+              // Last-resort comment private reply fallback if template + IGSID DM both failed
+              if (!sendSuccess && eventData.commentId && i === 0 && formattedButtons.length > 0) {
+                try {
+                  let commentReplyText = effectiveText;
+                  for (const fb of formattedButtons) {
+                    if (fb.type === 'web_url') {
+                      commentReplyText += `\n\n${fb.title}: ${fb.url}`;
+                    } else {
+                      commentReplyText += `\n\n[${fb.title}]`;
+                    }
+                  }
+                  const res = await metaApiService.sendPrivateReplyToComment(
+                    account.instagramAccountId,
+                    eventData.commentId,
+                    commentReplyText
+                  );
+                  sendSuccess = true;
+                  sentMid = res.message_id;
+                  logger.info(`[Automation] Fallback text private reply sent via comment_id: ${sentMid}`);
+                } catch (fallbackPrivErr: any) {
+                  logger.error(`[Automation] Fallback private reply also failed: ${fallbackPrivErr.message}`);
                 }
               }
             } else {

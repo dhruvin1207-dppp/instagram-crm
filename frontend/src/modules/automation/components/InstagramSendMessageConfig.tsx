@@ -38,6 +38,7 @@ interface InstagramSendMessageConfigProps {
   onClose: () => void;
   onDelete?: () => void;
   initialEditingButtonId?: string | null;
+  onEditingButtonChange?: (buttonId: string | null) => void;
 }
 
 export const InstagramSendMessageConfig: React.FC<InstagramSendMessageConfigProps> = ({
@@ -47,6 +48,7 @@ export const InstagramSendMessageConfig: React.FC<InstagramSendMessageConfigProp
   onClose,
   onDelete,
   initialEditingButtonId,
+  onEditingButtonChange,
 }) => {
   // Title state (e.g. "Send Message #1")
   const [title, setTitle] = useState(
@@ -55,9 +57,14 @@ export const InstagramSendMessageConfig: React.FC<InstagramSendMessageConfigProp
   const [isEditingTitle, setIsEditingTitle] = useState(false);
 
   // Active button being edited in EditButtonPanel
-  const [activeEditingButtonId, setActiveEditingButtonId] = useState<string | null>(
+  const [activeEditingButtonId, setActiveEditingButtonIdState] = useState<string | null>(
     initialEditingButtonId || null
   );
+
+  const setActiveEditingButtonId = (btnId: string | null) => {
+    setActiveEditingButtonIdState(btnId);
+    onEditingButtonChange?.(btnId);
+  };
 
   // Active Data Collection block being edited in EditDataCollectionPanel
   const [activeEditingDataCollectionBlockId, setActiveEditingDataCollectionBlockId] = useState<string | null>(null);
@@ -96,7 +103,7 @@ export const InstagramSendMessageConfig: React.FC<InstagramSendMessageConfigProp
 
   useEffect(() => {
     if (initialEditingButtonId !== undefined) {
-      setActiveEditingButtonId(initialEditingButtonId);
+      setActiveEditingButtonIdState(initialEditingButtonId);
     }
   }, [initialEditingButtonId]);
 
@@ -741,7 +748,7 @@ export const InstagramSendMessageConfig: React.FC<InstagramSendMessageConfigProp
                                     : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-200 font-medium'
                                 }`}
                               >
-                                <span className="truncate">{btn.title}</span>
+                                <span className="truncate">{btn.title || 'Untitled button'}</span>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <span
                                     className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${

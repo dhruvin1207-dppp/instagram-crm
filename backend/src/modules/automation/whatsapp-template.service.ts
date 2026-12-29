@@ -35,7 +35,8 @@ export interface SendWhatsAppTemplateParams {
 }
 
 export class WhatsAppTemplateService {
-  private readonly templatesUrl = 'https://robyn-octennially-sustainedly.ngrok-free.dev/api/external/templates';
+  // private readonly templatesUrl = 'https://robyn-octennially-sustainedly.ngrok-free.dev/api/external/templates';
+  private readonly templatesUrl = 'https://backend-crm.intency.in/api/external/templates';
   private readonly sendTemplateUrl = 'https://backend-crm.intency.in/api/external/send-template';
 
   /**

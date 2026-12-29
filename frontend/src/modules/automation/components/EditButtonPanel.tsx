@@ -33,18 +33,20 @@ export const EditButtonPanel: React.FC<EditButtonPanelProps> = ({
   onDelete,
   onClose,
 }) => {
-  const [title, setTitle] = useState(button.title || 'New Button #1');
+  const [title, setTitle] = useState(button.title ?? '');
   const [actionType, setActionType] = useState<ButtonActionType>(
     button.actionType || 'instagram'
   );
   const [url, setUrl] = useState(button.actionConfig?.url || 'https://');
 
-  // Keep local state in sync if button prop changes
+  // Re-sync local state only when switching to a different button (button.id changes),
+  // so typing or clearing the input does not snap back to a default title on each keystroke.
   useEffect(() => {
-    setTitle(button.title || 'New Button #1');
+    setTitle(button.title ?? '');
     setActionType(button.actionType || 'instagram');
     setUrl(button.actionConfig?.url || 'https://');
-  }, [button]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [button.id]);
 
   const handleTitleChange = (newTitle: string) => {
     // Limit to 20 characters (Instagram button title limit)

@@ -210,6 +210,84 @@ export class MetaApiService {
   }
 
   /**
+   * Normalizes and sanitizes up to 3 Meta interactive template buttons.
+   */
+  private buildTemplateButtons(buttons: MetaGenericTemplateButton[]) {
+    return buttons.slice(0, 3).map((btn) => {
+      if (btn.type === 'web_url') {
+        return {
+          type: 'web_url',
+          url: btn.url,
+          title: (btn.title || 'View').substring(0, 20),
+        };
+      }
+      return {
+        type: 'postback',
+        title: (btn.title || 'Select').substring(0, 20),
+        payload: btn.payload || btn.title || 'BTN_CLICK',
+      };
+    });
+  }
+
+  /**
+   * Normalizes and sanitizes Generic Template elements for Meta Graph API limits.
+   */
+  private buildGenericTemplateElements(elements: MetaGenericTemplateElement[]) {
+    return elements.slice(0, 10).map((el) => {
+      const elObj: any = {
+        title: (el.title || ' ').substring(0, 80),
+      };
+      if (el.subtitle) {
+        elObj.subtitle = el.subtitle.substring(0, 80);
+      }
+      if (el.image_url) {
+        elObj.image_url = resolvePublicMediaUrl(el.image_url);
+      }
+      if (el.default_action) {
+        elObj.default_action = el.default_action;
+      }
+      if (el.buttons && el.buttons.length > 0) {
+        elObj.buttons = this.buildTemplateButtons(el.buttons);
+      }
+      return elObj;
+    });
+  }
+
+  /**
+   * Sends an official Instagram Button Template message (text + up to 3 interactive buttons)
+   */
+  async sendButtonTemplate(
+    instagramAccountId: string,
+    recipientIgsid: string,
+    text: string,
+    buttons: MetaGenericTemplateButton[]
+  ): Promise<MetaSendMessageResponse> {
+    const payload = {
+      recipient: {
+        id: recipientIgsid,
+      },
+      message: {
+        attachment: {
+          type: 'template',
+          payload: {
+            template_type: 'button',
+            text: (text || ' ').substring(0, 640),
+            buttons: this.buildTemplateButtons(buttons),
+          },
+        },
+      },
+    };
+
+    logger.info(
+      `[MetaApiService] Sending button template (${buttons.length} buttons) to ${recipientIgsid}`
+    );
+    const response = await this.client.post(`/${instagramAccountId}/messages`, payload, {
+      timeout: 30000,
+    });
+    return response.data;
+  }
+
+  /**
    * Sends an official Instagram generic template message (Card or Carousel of cards)
    * Elements array: 1 card = single card, 2-10 cards = horizontal swipeable carousel
    */
@@ -227,37 +305,7 @@ export class MetaApiService {
           type: 'template',
           payload: {
             template_type: 'generic',
-            elements: elements.slice(0, 10).map((el) => {
-              const elObj: any = {
-                title: (el.title || ' ').substring(0, 80),
-              };
-              if (el.subtitle) {
-                elObj.subtitle = el.subtitle.substring(0, 80);
-              }
-              if (el.image_url) {
-                elObj.image_url = resolvePublicMediaUrl(el.image_url);
-              }
-              if (el.default_action) {
-                elObj.default_action = el.default_action;
-              }
-              if (el.buttons && el.buttons.length > 0) {
-                elObj.buttons = el.buttons.slice(0, 3).map((btn) => {
-                  if (btn.type === 'web_url') {
-                    return {
-                      type: 'web_url',
-                      url: btn.url,
-                      title: (btn.title || 'View').substring(0, 20),
-                    };
-                  }
-                  return {
-                    type: 'postback',
-                    title: (btn.title || 'Select').substring(0, 20),
-                    payload: btn.payload || btn.title || 'BTN_CLICK',
-                  };
-                });
-              }
-              return elObj;
-            }),
+            elements: this.buildGenericTemplateElements(elements),
           },
         },
       },
@@ -384,6 +432,72 @@ export class MetaApiService {
     };
 
     const response = await this.client.post(`/${instagramAccountId}/messages`, payload);
+    return response.data;
+  }
+
+  /**
+   * Sends an official Instagram Button Template (text + interactive buttons) as a Private Reply to a comment
+   */
+  async sendPrivateReplyButtonTemplateToComment(
+    instagramAccountId: string,
+    commentId: string,
+    text: string,
+    buttons: MetaGenericTemplateButton[]
+  ): Promise<MetaSendMessageResponse> {
+    const payload = {
+      recipient: {
+        comment_id: commentId,
+      },
+      message: {
+        attachment: {
+          type: 'template',
+          payload: {
+            template_type: 'button',
+            text: (text || ' ').substring(0, 640),
+            buttons: this.buildTemplateButtons(buttons),
+          },
+        },
+      },
+    };
+
+    logger.info(
+      `[MetaApiService] Sending private reply button template (${buttons.length} buttons) to comment ${commentId}`
+    );
+    const response = await this.client.post(`/${instagramAccountId}/messages`, payload, {
+      timeout: 30000,
+    });
+    return response.data;
+  }
+
+  /**
+   * Sends an official Instagram Generic Template (with interactive buttons) as a Private Reply to a comment
+   */
+  async sendPrivateReplyTemplateToComment(
+    instagramAccountId: string,
+    commentId: string,
+    elements: MetaGenericTemplateElement[]
+  ): Promise<MetaSendMessageResponse> {
+    const payload = {
+      recipient: {
+        comment_id: commentId,
+      },
+      message: {
+        attachment: {
+          type: 'template',
+          payload: {
+            template_type: 'generic',
+            elements: this.buildGenericTemplateElements(elements),
+          },
+        },
+      },
+    };
+
+    logger.info(
+      `[MetaApiService] Sending private reply generic template (${elements.length} cards) to comment ${commentId}`
+    );
+    const response = await this.client.post(`/${instagramAccountId}/messages`, payload, {
+      timeout: 30000,
+    });
     return response.data;
   }
 

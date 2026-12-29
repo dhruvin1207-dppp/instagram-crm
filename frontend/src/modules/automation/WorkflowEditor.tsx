@@ -181,6 +181,25 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
   // History stack for Undo / Redo
   const historyRef = useRef<{ nodes: Node[]; edges: Edge[] }[]>([]);
   const historyIndexRef = useRef<number>(-1);
+  const nodesRef = useRef<Node[]>(nodes);
+  const edgesRef = useRef<Edge[]>(edges);
+  const instagramAutoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+
+  useEffect(() => {
+    edgesRef.current = edges;
+  }, [edges]);
+
+  useEffect(() => {
+    return () => {
+      if (instagramAutoSaveTimerRef.current) {
+        clearTimeout(instagramAutoSaveTimerRef.current);
+      }
+    };
+  }, []);
 
   const recordHistory = useCallback(
     (newNodes: Node[], newEdges: Edge[]) => {
@@ -1272,47 +1291,50 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
 
   const handleUpdateInstagramNodeData = useCallback(
     (nodeId: string, updatedData: Partial<FlowNodeData>) => {
-      let latestNodes: Node[] = [];
-
-      setNodes((nds) => {
-        const next = nds.map((n) => {
-          if (n.id === nodeId) {
-            const oldData = (n.data || {}) as FlowNodeData;
-            return {
-              ...n,
-              data: {
-                ...oldData,
-                ...updatedData,
-                nodeId,
-                platform: 'instagram',
-                type: 'send_message',
-              },
-            };
-          }
-          return n;
-        });
-
-        latestNodes = next;
-        recordHistory(next, edges);
-        return next;
+      const nextNodes = nodesRef.current.map((n) => {
+        if (n.id === nodeId) {
+          const oldData = (n.data || {}) as FlowNodeData;
+          return {
+            ...n,
+            data: {
+              ...oldData,
+              ...updatedData,
+              nodeId,
+              platform: 'instagram',
+              type: 'send_message',
+            },
+          };
+        }
+        return n;
       });
 
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      recordHistory(nextNodes, edgesRef.current);
       setIsSaved(false);
 
       if (automation?._id) {
-        api
-          .patch(`/automations/${automation._id}`, {
-            name: automationName,
-            status,
-            nodes: latestNodes,
-            edges,
-          })
-          .catch((err) => {
-            console.error('Failed to auto-save Instagram node to DB:', err);
-          });
+        if (instagramAutoSaveTimerRef.current) {
+          clearTimeout(instagramAutoSaveTimerRef.current);
+        }
+        instagramAutoSaveTimerRef.current = setTimeout(() => {
+          api
+            .patch(`/automations/${automation._id}`, {
+              name: automationName,
+              status,
+              nodes: nodesRef.current,
+              edges: edgesRef.current,
+            })
+            .then(() => {
+              setIsSaved(true);
+            })
+            .catch((err) => {
+              console.error('Failed to auto-save Instagram node to DB:', err);
+            });
+        }, 600);
       }
     },
-    [edges, recordHistory, setNodes, automation?._id, automationName, status]
+    [recordHistory, setNodes, automation?._id, automationName, status]
   );
 
   const handleAddContentBlock = useCallback(
@@ -2724,9 +2746,11 @@ export const WorkflowEditor: React.FC<WorkflowEditorProps> = ({
         {/* Left Configuration Sidebar for Instagram Send Message (ManyChat-Inspired) */}
         {selectedInstagramNode && (
           <InstagramSendMessageConfig
+            key={selectedInstagramNode.id}
             nodeId={selectedInstagramNode.id}
             nodeData={selectedInstagramNode.data as FlowNodeData}
             initialEditingButtonId={selectedInstagramButtonId}
+            onEditingButtonChange={(btnId) => setSelectedInstagramButtonId(btnId)}
             onUpdate={(updatedData) =>
               handleUpdateInstagramNodeData(selectedInstagramNode.id, updatedData)
             }

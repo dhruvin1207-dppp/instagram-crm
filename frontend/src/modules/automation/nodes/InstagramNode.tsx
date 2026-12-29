@@ -169,7 +169,7 @@ export const InstagramNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     }}
                     className="relative group w-full py-2 px-3 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-750 border border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-between shadow-2xs transition-all cursor-pointer"
                   >
-                    <span className="truncate">{btn.title}</span>
+                    <span className="truncate">{btn.title || 'Untitled button'}</span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="w-3.5 h-3.5 rounded-full border-2 border-slate-300 dark:border-slate-600 group-hover:border-blue-500 flex items-center justify-center shrink-0" />
                       <Handle
@@ -297,7 +297,7 @@ export const InstagramNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     }}
                     className="relative group w-full py-2 px-3 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-750 border border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-between shadow-2xs transition-all cursor-pointer"
                   >
-                    <span className="truncate">{btn.title}</span>
+                    <span className="truncate">{btn.title || 'Untitled button'}</span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="w-3.5 h-3.5 rounded-full border-2 border-slate-300 dark:border-slate-600 group-hover:border-blue-500 flex items-center justify-center shrink-0" />
                       <Handle
